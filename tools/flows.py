@@ -241,6 +241,8 @@ class Expander:
             b["{disp_br}"] = "{br.W@2}"
         if key == "LINK":
             b["{imm}"] = "{imm.%s@2}" % ("W" if ins.size == "W" else "L")
+        if key == "RTD":
+            b["{imm}"] = "{imm.W@2}"
 
         imm_src = False
         S = D = None

@@ -192,6 +192,10 @@ ops:
     any: ["zext16 x28, {D}", "addi {T}, {D}, -1", "sel.{cc} {T}, {D}, {T}", "mrg16 {D}, {D}, {T}",
           "sel.{cc} x28, x0, x28", "gbnz x28, {disp_br}"]
   RTS: {any: ["ld.32.gd {T}, 0(a7)", "addi a7, a7, 4", "gjr {T}, 0"]}
+  # RTD #d16: RTS that then frees d16 bytes of arguments (the callee pops:
+  # Pascal / the Mac Toolbox).  SP <- SP + 4 + d16; the return is predicted
+  # from the RAS like RTS's (the gjr's target is loaded from a7)
+  RTD: {any: ["ld.32.gd {T}, 0(a7)", "addi a7, a7, 4", "addi a7, a7, {imm}", "gjr {T}, 0"]}
   # JSR (A7) / d16(A7): the target is the address before the push, so it is
   # computed into {T} first (tools/flows.py picks a7base when {base} is a7)
   JSR:
@@ -252,7 +256,6 @@ millicode:
   - MOVEC
   - MOVES
   - RTE
-  - RTD
   - RTR
   - TRAP
   - TRAPV
