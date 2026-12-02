@@ -4,21 +4,21 @@ Histogram `ns22_boot_desktop.hist`: 262750897 instructions.
 
 | Flow kind | % of instructions |
 |---|---|
-| pla | 95.45 |
+| pla | 95.54 |
 | sequencer | 2.22 |
-| millicode | 2.32 |
+| millicode | 2.24 |
 | unmapped | 0.00 |
 
-PLA and sequencer flows average **1.61 uops per 68k instruction** (MOVEM counted as 5 registers).
+PLA and sequencer flows average **1.62 uops per 68k instruction** (MOVEM counted as 5 registers).
 
 | Uops | % of PLA instructions |
 |---|---|
-| 1 | 64.62 |
-| 2 | 20.49 |
-| 3 | 8.40 |
-| 4 | 4.13 |
-| 5 | 0.08 |
-| 6+ | 2.28 |
+| 1 | 64.56 |
+| 2 | 20.47 |
+| 3 | 8.63 |
+| 4 | 3.89 |
+| 5 | 0.11 |
+| 6+ | 2.34 |
 
 ## Top forms
 
@@ -45,7 +45,7 @@ PLA and sequencer flows average **1.61 uops per 68k instruction** (MOVEM counted
 | `ANDI.L #imm,Dn` | 1.46 | pla | 1 | `andi.32 d1, d1, {imm.L@2}` |
 | `MOVE.B (d8,An,Xn),Dn` | 1.45 | pla | 4 | `sext16 x30, {xn@2}`<br>`sh2add x30, a0, x30`<br>`ld.8u.gd x28, {d8@2}(x30)`<br>`mov.8 d1, x28` |
 | `LINK.W An,#imm` | 1.41 | pla | 3 | `st.32.pre.gd a6, -4(a7)`<br>`add a6, a7, x0`<br>`addi a7, a7, {imm.W@2}` |
-| `UNLK An` | 1.41 | pla | 3 | `add a7, a6, x0`<br>`ld.32.gd a6, 0(a7)`<br>`addi a7, a7, 4` |
+| `UNLK An` | 1.41 | pla | 3 | `add a7, a6, x0`<br>`addi a7, a7, 4`<br>`ld.32.gd a6, -4(a7)` |
 | `BHI.S` | 1.41 | pla | 1 | `gbcc.hi -78` |
 | `EOR.L Dn,Dn` | 1.39 | pla | 1 | `eor.32 d0, d0, d1` |
 | `SUB.L Dn,Dn` | 1.35 | pla | 1 | `sub.32 d0, d0, d4` |
