@@ -253,7 +253,7 @@ produced them. Each spec entry's `title` names its page in the manual.
 
 # Reference (generated)
 
-Spec version **0.1-draft**. 757 concrete instruction variants.
+Spec version **0.1-draft**. 761 concrete instruction variants.
 
 ## Parameters
 
@@ -329,7 +329,7 @@ Base ops can override immediate signedness (e.g. logical immediates are zero-ext
 | **24** | LD16U | LD16S | LD32 | ST8 | ST16 | ST32 | LDL8 | LDL16 |
 | **32** | LDL32 | STU8 | STU16 | STU32 | PROBER | PROBEW | SYS | BF |
 | **40** | BFI | GBCC | GBZ | GPCADDI | GOPN | GOPZN | GOPIN | GOPIZN |
-| **48** | FP | *FP* | *FP* | *FP* | *FP* | STC | LDC | CAS |
+| **48** | FP | LD32F | *FP* | *FP* | *FP* | STC | LDC | CAS |
 | **56** | GJR | GPUSHR | STPRE8 | STPRE16 | STPRE32 | STPOST8 | STPOST16 | STPOST32 |
 
 ## Base operations
@@ -820,6 +820,7 @@ Syntax: `ld.32.gd rd, disp(rs1)`; stores take the data register in the rd positi
 | `ld.16u` | LD16U | load | 2 |  |
 | `ld.16s` | LD16S | load (signed) | 2 |  |
 | `ld.32` | LD32 | load | 4 |  |
+| `ld.32.f` | LD32F | load | 4 | As ld.32, and N = bit 31 of the value, Z = (value == 0), V = C = 0; X unaffected (68k MOVE.L's flags). |
 | `st.8` | ST8 | store | 1 |  |
 | `st.16` | ST16 | store | 2 |  |
 | `st.32` | ST32 | store | 4 |  |

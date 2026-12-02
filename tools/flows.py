@@ -551,6 +551,46 @@ class Expander:
                 out[-1] = out[-1].replace(" %s," % m.group(2), " %s," % m.group(1), 1)
                 continue
             out.append(u)
+        return cls.flag_load(out)
+
+    # uops that neither write nor read the flags, which a fold may cross
+    FLAGLESS = re.compile(r"(addi|add|sh[123]add|sext16|zext16|gpcaddi) ")
+
+    @classmethod
+    def flag_load(cls, uops):
+        """Fold MOVE.L's flag-setting copy into its load (ld.32.f).
+
+        `ld.32.<sp> T, ...` ... `mov.32 R, T` (flags: N, Z of T; V, C cleared)
+        becomes `ld.32.f.<sp> ...` when only flagless base ops lie between:
+        with R = x0 (a memory destination, TST.L) the load keeps T; with R a
+        register that nothing between touches, and T unused after the mov,
+        the load writes R directly.
+        """
+        out = list(uops)
+        k = 0
+        while k < len(out):
+            m = re.match(r"mov\.32 (\S+), (x\d+)$", out[k])
+            if not m or m.group(2) == "x0":
+                k += 1
+                continue
+            R, T = m.group(1), m.group(2)
+            j = k - 1
+            while j >= 0 and cls.FLAGLESS.match(out[j]) and out[j].split()[1] != T + ",":
+                j -= 1
+            lm = re.match(r"ld\.32\.(gd|gp|ga|h) %s, (.*)$" % re.escape(T), out[j]) if j >= 0 else None
+            if not lm:
+                k += 1
+                continue
+            mid = out[j + 1:k]
+            if R == "x0":
+                out[j] = "ld.32.f.%s %s, %s" % (lm.group(1), T, lm.group(2))
+            elif not any(re.search(r"\b%s\b" % re.escape(R), x) for x in mid) and \
+                    not any(re.search(r"\b%s\b" % re.escape(T), x) for x in out[k + 1:]):
+                out[j] = "ld.32.f.%s %s, %s" % (lm.group(1), R, lm.group(2))
+            else:
+                k += 1
+                continue
+            del out[k]
         return out
 
 

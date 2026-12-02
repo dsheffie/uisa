@@ -142,7 +142,7 @@ formats:
   CG:  {fields: [[op,31,26],[cond,25,22],[imm,21,0]], imm: {signed: true, scale: 1}}
   BG:  {fields: [[op,31,26],[rs1,25,20],[cond,19,19],[imm,18,0]], imm: {signed: true, scale: 1}}
 
-# Major opcodes (bits 31:26). Unlisted values are reserved; 49..52 are held
+# Major opcodes (bits 31:26). Unlisted values are reserved; 50..52 are held
 # for the FP extension's future (48 is its first major).
 majors:
   ALU: 0
@@ -194,6 +194,7 @@ majors:
   GOPIN: 46
   GOPIZN: 47
   FP: 48          # floating point (fp_regs; fn selects)
+  LD32F: 49       # ld.32.f: ld.32 that also writes NZVC
   STC: 53         # conditional stores (st.c, stu.c), on u
   LDC: 54         # conditional loads (ld.c), on u
   CAS: 55
@@ -370,6 +371,11 @@ mem_ops:
   - {name: ld.16u, title: "Load 16-bit Unsigned", major: LD16U, kind: load,  bytes: 2, signed: false}
   - {name: ld.16s, title: "Load 16-bit Signed", major: LD16S, kind: load,  bytes: 2, signed: true}
   - {name: ld.32, title: "Load 32-bit",  major: LD32,  kind: load,  bytes: 4, signed: false}
+  # ld.32 that also sets the flags as MOVE.L does (N, Z from the value, V and
+  # C cleared, X kept): a 68k MOVE.L / TST.L with a memory source is one
+  # uop, not a load and a flag-setting mov behind it
+  - {name: ld.32.f, title: "Load 32-bit, Setting Flags", major: LD32F, kind: load, bytes: 4, signed: false, writes_flags: [N, Z, V, C],
+     desc: "As ld.32, and N = bit 31 of the value, Z = (value == 0), V = C = 0; X unaffected (68k MOVE.L's flags)."}
   - {name: st.8, title: "Store 8-bit",   major: ST8,   kind: store, bytes: 1}
   - {name: st.16, title: "Store 16-bit",  major: ST16,  kind: store, bytes: 2}
   - {name: st.32, title: "Store 32-bit",  major: ST32,  kind: store, bytes: 4}
