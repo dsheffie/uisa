@@ -142,7 +142,7 @@ formats:
   CG:  {fields: [[op,31,26],[cond,25,22],[imm,21,0]], imm: {signed: true, scale: 1}}
   BG:  {fields: [[op,31,26],[rs1,25,20],[cond,19,19],[imm,18,0]], imm: {signed: true, scale: 1}}
 
-# Major opcodes (bits 31:26). Unlisted values are reserved; 50..52 are held
+# Major opcodes (bits 31:26). Unlisted values are reserved; 49..52 are held
 # for the FP extension's future (48 is its first major).
 majors:
   ALU: 0
@@ -184,7 +184,7 @@ majors:
   PROBER: 36
   PROBEW: 37
   SYS: 38
-  BF: 39
+  LD32F: 39       # ld.32.f: ld.32 that also writes NZVC (the BF ops are ALU fn 96-98)
   BFI: 40
   GBCC: 41
   GBZ: 42
@@ -194,7 +194,6 @@ majors:
   GOPIN: 46
   GOPIZN: 47
   FP: 48          # floating point (fp_regs; fn selects)
-  LD32F: 49       # ld.32.f: ld.32 that also writes NZVC
   STC: 53         # conditional stores (st.c, stu.c), on u
   LDC: 54         # conditional loads (ld.c), on u
   CAS: 55
@@ -287,9 +286,9 @@ base_ops:
   - {family: bcc, title: "Branch on Guest Condition", major: BCC, per_cond: guest, fmt: C, asm: [imm], unit: br, cti: branch, reads_flags: [nzvc], sem: "if (COND) npc = pc + b;", desc: "Branch on a guest condition."}
 
   # --- bitfields on registers (68k semantics: offset counts from the MSB, register fields wrap) ---
-  - {name: bfextu, title: "Bitfield Extract Unsigned", major: BF, fn: 0, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = BF_EXTU(a, b);", desc: "Extract the field described by rs2 (offset 4:0, width 9:5), zero-extended."}
-  - {name: bfexts, title: "Bitfield Extract Signed", major: BF, fn: 1, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = BF_EXTS(a, b);"}
-  - {name: bfffo, title: "Bitfield Find First One",  major: BF, fn: 2, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = BF_FFO(a, b);", desc: "Offset of the first 1 bit in the field, or offset+width if none (68k BFFFO)."}
+  - {name: bfextu, title: "Bitfield Extract Unsigned", major: ALU, fn: 96, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = BF_EXTU(a, b);", desc: "Extract the field described by rs2 (offset 4:0, width 9:5), zero-extended."}
+  - {name: bfexts, title: "Bitfield Extract Signed", major: ALU, fn: 97, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = BF_EXTS(a, b);"}
+  - {name: bfffo, title: "Bitfield Find First One",  major: ALU, fn: 98, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = BF_FFO(a, b);", desc: "Offset of the first 1 bit in the field, or offset+width if none (68k BFFFO)."}
   - {name: bfextui, title: "Bitfield Extract Unsigned Immediate", major: BFI, fn: 0, fmt: BFI, asm: [rd, rs1, "off", wid], unit: alu, sem: "r = BF_EXTU(a, b);"}
   - {name: bfextsi, title: "Bitfield Extract Signed Immediate", major: BFI, fn: 1, fmt: BFI, asm: [rd, rs1, "off", wid], unit: alu, sem: "r = BF_EXTS(a, b);"}
   - {name: bfinsi, title: "Bitfield Insert Immediate",  major: BFI, fn: 2, fmt: BFI, asm: [rd, rs1, "off", wid], unit: alu, reads_rd: true, sem: "r = BF_INS(OLD, a, b);", desc: "Insert the low wid bits of rs1 into the field of rd. rd is also a source (old value), so the op reads rd and rs1."}

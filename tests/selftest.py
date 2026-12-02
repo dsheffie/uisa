@@ -61,7 +61,7 @@ def test_u(spec):
                 if v is not None:
                     expect(v.mnemonic.startswith("stu.c." if ul else "st.c.") and v.bytes == (1, 2, 4)[sz],
                            "st.c sz=%d ul=%d is %s" % (sz, ul, v.mnemonic))
-    for major in range(50, 53):   # 49: ld.32.f
+    for major in range(49, 53):
         expect(all(spec.match((major << 26) | x) is None for x in (0, 0x3ffffff)), "major %d stays reserved (FP)" % major)
     # major 48 is FP: its register fields name FP registers where the op says so
     fpenc = {

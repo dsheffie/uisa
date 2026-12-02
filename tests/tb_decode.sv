@@ -47,10 +47,10 @@ module tb_decode;
       end
     end
     if (uisa_attrs(UISA_ILLEGAL).valid) fails++;
-    if (uisa_decode(32'hc8000000).op != UISA_ILLEGAL) fails++;  // major 50: reserved for FP
+    if (uisa_decode(32'hc4000000).op != UISA_ILLEGAL) fails++;  // major 49: reserved for FP
     begin
       uisa_dec_t f;
-      f = uisa_decode({6'd49, 6'd32, 6'd40, 2'd1, 12'd4});           // ld.32.f.gd d0, 4(a0)
+      f = uisa_decode({6'd39, 6'd32, 6'd40, 2'd1, 12'd4});           // ld.32.f.gd d0, 4(a0)
       if (f.op != UISA_LD_32_F_GD || !f.is_load || !f.writes_nzvc || f.writes_x || f.reads_nzvc ||
           f.mem_bytes != 5'd4 || f.load_signed) fails++;
     end
