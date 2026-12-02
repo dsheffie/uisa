@@ -327,9 +327,9 @@ Base ops can override immediate signedness (e.g. logical immediates are zero-ext
 | **8** | SRLI | SRAI | RORI | LUI | AUIPC | JAL | JALR | CALL |
 | **16** | BR | BCC | GOP | GOPZ | GOPI | GOPIZ | LD8U | LD8S |
 | **24** | LD16U | LD16S | LD32 | ST8 | ST16 | ST32 | LDL8 | LDL16 |
-| **32** | LDL32 | STU8 | STU16 | STU32 | PROBER | PROBEW | SYS | BF |
+| **32** | LDL32 | STU8 | STU16 | STU32 | PROBER | PROBEW | SYS | LD32F |
 | **40** | BFI | GBCC | GBZ | GPCADDI | GOPN | GOPZN | GOPIN | GOPIZN |
-| **48** | FP | LD32F | *FP* | *FP* | *FP* | STC | LDC | CAS |
+| **48** | FP | *FP* | *FP* | *FP* | *FP* | STC | LDC | CAS |
 | **56** | GJR | GPUSHR | STPRE8 | STPRE16 | STPRE32 | STPOST8 | STPOST16 | STPOST32 |
 
 ## Base operations
@@ -404,9 +404,9 @@ No flags, full 32-bit results, unless the row says otherwise. Operand names: `a`
 | `b.u` | B | BR cond=6 | imm | `if (uin) npc = pc + IMM;` | Branch if the millicode predicate u is set. Encoded in the BR major with cond 6; the rs1 and rs2 fields are zero (the assembler writes zeros; the decoder ignores them). The register compare branches never read u. (reads u) |
 | `b.nu` | B | BR cond=7 | imm | `if (!uin) npc = pc + IMM;` | Branch if the millicode predicate u is clear (a probe failed): BR with cond 7, rs1 = rs2 = 0 as b.u. (reads u) |
 | `bcc.<cc>` | C | BCC cond=cc | imm | `if (COND) npc = pc + b;` | Branch on a guest condition. cc: t f hi ls cc cs ne eq vc vs pl mi ge lt gt le. (reads nzvc) |
-| `bfextu` | R | BF fn=0 | rd, rs1, rs2 | `r = BF_EXTU(a, b);` | Extract the field described by rs2 (offset 4:0, width 9:5), zero-extended. |
-| `bfexts` | R | BF fn=1 | rd, rs1, rs2 | `r = BF_EXTS(a, b);` |  |
-| `bfffo` | R | BF fn=2 | rd, rs1, rs2 | `r = BF_FFO(a, b);` | Offset of the first 1 bit in the field, or offset+width if none (68k BFFFO). |
+| `bfextu` | R | ALU fn=96 | rd, rs1, rs2 | `r = BF_EXTU(a, b);` | Extract the field described by rs2 (offset 4:0, width 9:5), zero-extended. |
+| `bfexts` | R | ALU fn=97 | rd, rs1, rs2 | `r = BF_EXTS(a, b);` |  |
+| `bfffo` | R | ALU fn=98 | rd, rs1, rs2 | `r = BF_FFO(a, b);` | Offset of the first 1 bit in the field, or offset+width if none (68k BFFFO). |
 | `bfextui` | BFI | BFI fn=0 | rd, rs1, off, wid | `r = BF_EXTU(a, b);` |  |
 | `bfextsi` | BFI | BFI fn=1 | rd, rs1, off, wid | `r = BF_EXTS(a, b);` |  |
 | `bfinsi` | BFI | BFI fn=2 | rd, rs1, off, wid | `r = BF_INS(OLD, a, b);` | Insert the low wid bits of rs1 into the field of rd. rd is also a source (old value), so the op reads rd and rs1. |
