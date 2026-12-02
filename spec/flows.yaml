@@ -181,9 +181,11 @@ ops:
   Bcc: {any: ["gbcc.{cc} {disp_br}"]}
   BRA: {any: ["gbcc.t {disp_br}"]}
   BSR: {any: ["gpushr a7, {len}", "gbcc.t {disp_br}"]}
+  # DBF: branch unless the old count was 0, so the test reads Dn.W before the
+  # decrement and the branch waits on one uop, not on the decrement's chain
   DBF:
     dst: rmw
-    any: ["subi.16.nf {D}, 1", "addi {T}, {D}, 1", "zext16 {T}, {T}", "gbnz {T}, {disp_br}"]
+    any: ["zext16 {T}, {D}", "subi.16.nf {D}, 1", "gbnz {T}, {disp_br}"]
   # DBcc: when cc holds, Dn is unchanged and the instruction falls through;
   # otherwise Dn.W -= 1 and it branches unless the old count was 0. Both
   # choices are made with sel on cc, so the only branch is the guest branch.
