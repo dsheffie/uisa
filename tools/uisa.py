@@ -245,6 +245,7 @@ class Spec:
                              reads_rd=cas,
                              imm_signed=True, imm_max=None, reads_flags=rf, writes_flags=wf,
                              conditional="u" in rf and op["kind"] in ("load", "store"), umode=umode,
+                             flags_on="nzvc" in wf,
                              fp=(), major=op["major"], family=op["name"])
                 self._add(Variant("%s%s.%s" % (op["name"], usuf, sp["suffix"]), fmt, fixed, operands, **attrs))
 

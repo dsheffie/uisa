@@ -9,15 +9,15 @@ Histogram `ns22_boot_desktop.hist`: 262750897 instructions.
 | millicode | 2.24 |
 | unmapped | 0.00 |
 
-PLA and sequencer flows average **1.62 uops per 68k instruction** (MOVEM counted as 5 registers).
+PLA and sequencer flows average **1.53 uops per 68k instruction** (MOVEM counted as 5 registers).
 
 | Uops | % of PLA instructions |
 |---|---|
-| 1 | 64.56 |
-| 2 | 20.47 |
-| 3 | 8.63 |
-| 4 | 3.89 |
-| 5 | 0.11 |
+| 1 | 69.72 |
+| 2 | 16.40 |
+| 3 | 9.56 |
+| 4 | 1.91 |
+| 5 | 0.08 |
 | 6+ | 2.34 |
 
 ## Top forms
@@ -34,7 +34,7 @@ PLA and sequencer flows average **1.62 uops per 68k instruction** (MOVEM counted
 | `MOVE.B Dn,Dn` | 2.62 | pla | 1 | `mov.8 d2, d1` |
 | `MOVEA.L (d16,An),An` | 2.60 | pla | 1 | `ld.32.gd a0, {d16@2}(a1)` |
 | `CMP.L Dn,Dn` | 2.56 | pla | 1 | `cmp.32 d1, d0` |
-| `MOVE.L (d16,An),Dn` | 2.52 | pla | 2 | `ld.32.gd x28, {d16@2}(a0)`<br>`mov.32 d0, x28` |
+| `MOVE.L (d16,An),Dn` | 2.52 | pla | 1 | `ld.32.f.gd d0, {d16@2}(a0)` |
 | `CLR.L Dn` | 2.50 | pla | 1 | `mov.32 d1, x0` |
 | `RTS` | 1.95 | pla | 3 | `ld.32.gd x27, 0(a7)`<br>`addi a7, a7, 4`<br>`gjr x27, 0` |
 | `ADDQ.L #q,Dn` | 1.79 | pla | 1 | `addi.32 d1, d1, 1` |
@@ -51,16 +51,16 @@ PLA and sequencer flows average **1.62 uops per 68k instruction** (MOVEM counted
 | `SUB.L Dn,Dn` | 1.35 | pla | 1 | `sub.32 d0, d0, d4` |
 | `MOVE.L #imm,Dn` | 1.24 | pla | 1 | `movi.32 d2, {imm.L@2}` |
 | `MOVEA.L Dn,An` | 1.24 | pla | 1 | `add a1, d0, x0` |
-| `MOVE.L (An),Dn` | 1.21 | pla | 2 | `ld.32.gd x28, 0(a3)`<br>`mov.32 d3, x28` |
+| `MOVE.L (An),Dn` | 1.21 | pla | 1 | `ld.32.f.gd d3, 0(a3)` |
 | `CLR.L (An)+` | 1.15 | pla | 2 | `mov.32 x0, x0`<br>`st.32.post.gd x0, 4(a0)` |
 | `MOVEM.L list,-(An)` | 1.11 | sequencer | 6 | hardware sequencer: one load or store per register in the mask plus the An update; counted with movem_regs registers |
-| `MOVE.L -(An),-(An)` | 1.10 | pla | 4 | `addi a0, a0, -4`<br>`ld.32.gd x28, 0(a0)`<br>`mov.32 x0, x28`<br>`st.32.pre.gd x28, -4(a1)` |
+| `MOVE.L -(An),-(An)` | 1.10 | pla | 3 | `addi a0, a0, -4`<br>`ld.32.f.gd x28, 0(a0)`<br>`st.32.pre.gd x28, -4(a1)` |
 | `MOVEM.L (d16,An),list` | 1.06 | sequencer | 6 | hardware sequencer: one load or store per register in the mask plus the An update; counted with movem_regs registers |
 | `BGE.S` | 1.02 | pla | 1 | `gbcc.ge -22` |
 | `BRA.S` | 0.88 | pla | 1 | `gbcc.t 6` |
 | `MOVE.L Dn,(d16,An)` | 0.86 | pla | 2 | `mov.32 x0, d3`<br>`st.32.gd d3, {d16@2}(a1)` |
 | `MOVE.L Dn,-(An)` | 0.74 | pla | 2 | `mov.32 x0, d2`<br>`st.32.pre.gd d2, -4(a7)` |
-| `MOVE.L (An)+,(An)+` | 0.73 | pla | 4 | `ld.32.gd x28, 0(a0)`<br>`addi a0, a0, 4`<br>`mov.32 x0, x28`<br>`st.32.post.gd x28, 4(a1)` |
+| `MOVE.L (An)+,(An)+` | 0.73 | pla | 3 | `ld.32.f.gd x28, 0(a0)`<br>`addi a0, a0, 4`<br>`st.32.post.gd x28, 4(a1)` |
 | `MOVEA.L (An),An` | 0.70 | pla | 1 | `ld.32.gd a0, 0(a0)` |
 | `ADDQ.W #q,An` | 0.65 | pla | 1 | `addi a7, a7, 4` |
 | `LEA.L abs.L,An` | 0.62 | pla | 1 | `addi a0, x0, {abs.L@2}` |

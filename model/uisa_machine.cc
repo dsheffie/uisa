@@ -276,6 +276,9 @@ void Machine::step(const uisa_fuop &u) {
     uint32_t addr = a + immv, v = load(fc_space(space, false), addr, o.mem_bytes);
     if (o.load_signed) v = (uint32_t)SX(v, 8 * o.mem_bytes);
     R[u.rd] = v;
+    if (o.writes_nzvc && fail == R_MATCH) {     // ld.32.f: MOVE.L's flags
+      N = (v >> 31) & 1; Z = v == 0; V = false; C = false;
+    }
   } else if (o.is_store) {
     int fc = fc_space(space, true);
     if (u.op == UISA_GPUSHR) {
