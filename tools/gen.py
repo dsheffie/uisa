@@ -2,6 +2,7 @@
 """Generate everything derived from spec/uisa.yaml.
 
   build/uisa_pkg.sv   SystemVerilog package: op enum, decode struct, decode function
+  build/uisa_csr.vh   SystemVerilog: the CSRs' write masks and which CSRs exist
   build/uisa.h        C++: op enum, op table, decoder, helpers, guest-op semantics
   build/uisa_sem.inc  C++: per-op `case` bodies for base ops (include inside an ISS switch)
   doc/uisa.md         the design doc: doc/intro.md + generated reference chapters (committed)
@@ -408,6 +409,26 @@ struct opinfo {
         g.append("  " + ", ".join(masks[i:i + 8]) + ",")
     g += ["};", "", "} // namespace uisa", ""]
     write("uisa.h", text + "\n".join(g))
+
+    # the same CSR facts for an RTL implementation (superdupersparc exec.sv:
+    # its `make uisa-gen` copies it): the write masks, and which CSRs exist --
+    # the core builds only those (the others read 0 and ignore writes)
+    v = ["// " + HEADER,
+         "`ifndef __uisa_csr_vh__", "`define __uisa_csr_vh__",
+         "/* the implemented bits of each CSR: a write keeps only these */",
+         "function automatic logic [31:0] uisa_csr_wmask(input logic [7:0] csr);",
+         "   begin", "      case(csr)"]
+    impl = 0
+    for c in sorted(spec.csrs, key=lambda c: c["num"]):
+        impl |= 1 << c["num"]
+        if c.get("wmask", 0xffffffff) != 0xffffffff:
+            v.append("\t8'h%02x: uisa_csr_wmask = 32'h%08x;  // %s" % (c["num"], c["wmask"], c["name"]))
+    v += ["\tdefault: uisa_csr_wmask = 32'hffffffff;", "      endcase", "   end",
+          "endfunction // uisa_csr_wmask",
+          "/* the CSRs that exist (bit i: CSR i) */",
+          "localparam logic [255:0] UISA_CSR_IMPL = 256'h%064x;" % impl,
+          "`endif"]
+    write("uisa_csr.vh", "\n".join(v) + "\n")
 
     # per-op semantics for base ops, to be included inside an ISS switch
     s = ["// " + HEADER,
