@@ -10,7 +10,7 @@ export UCCFLAGS
 # Previous's source: tests/softfloat compares the FPU millicode with its SoftFloat
 PREVIOUS_SRC ?= $(HOME)/code/previous/src
 export PREVIOUS_SRC
-GEN := build/uisa_pkg.sv build/uisa.h build/uisa_sem.inc doc/uisa.md build/vectors.hex
+GEN := build/uisa_pkg.sv build/uisa_csr.vh build/uisa.h build/uisa_sem.inc doc/uisa.md build/vectors.hex
 
 all: test
 
