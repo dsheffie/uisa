@@ -117,7 +117,7 @@ class Expander:
         if line in (8, 9, 0xB, 0xC, 0xD):
             if m == "CMPM":                     # CMPM (Ay)+,(Ax)+
                 return ("(An)+", lo), ("(An)+", hi)
-            if m in ("ADDX", "SUBX"):
+            if m in ("ADDX", "SUBX", "ABCD", "SBCD"):   # Ry,Rx: Dy,Dx or -(Ay),-(Ax)
                 return (ins.src, lo), (ins.dst, hi)
             opm = (op >> 6) & 7
             if opm in (4, 5, 6) and m not in ("DIVS", "MULS"):
