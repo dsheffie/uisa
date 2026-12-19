@@ -88,6 +88,7 @@ ops:
   NEG: {dst: rmw, g: neg, template: unary}
   NOT: {dst: rmw, g: not, template: unary}
   NEGX: {dst: rmw, g: negx, template: unary}
+  NBCD: {dst: rmw, g: nbcd, template: unary}
   ADD: {src: read, dst: rmw, g: add, template: alu}
   SUB: {src: read, dst: rmw, g: sub, template: alu}
   AND: {src: read, dst: rmw, g: and, template: alu}
@@ -100,6 +101,11 @@ ops:
   EORI: {src: read, dst: rmw, g: eor, template: alu}
   ADDX: {src: read, dst: rmw, g: addx, template: alu}
   SUBX: {src: read, dst: rmw, g: subx, template: alu}
+  # ABCD / SBCD Dy,Dx and -(Ay),-(Ax), NBCD <ea>: packed BCD on the guest ops
+  # abcd / sbcd / nbcd (X in, Z only cleared, N from bit 7, V 0, as the
+  # reference's bcd_add / bcd_sub, checked on every operand pair, X and Z)
+  ABCD: {src: read, dst: rmw, g: abcd, template: alu}
+  SBCD: {src: read, dst: rmw, g: sbcd, template: alu}
   CMP: {src: read, dst: read, g: cmp, template: compare}
   CMPI: {src: read, dst: read, g: cmp, template: compare}
   CMPM: {src: read, dst: read, g: cmp, template: compare}   # (Ay)+ is updated before (Ax)+ is read
@@ -274,9 +280,6 @@ millicode:
   - CAS
   - CAS2
   - TAS
-  - ABCD
-  - SBCD
-  - NBCD
   - PACK
   - UNPK
   - MOVEP
