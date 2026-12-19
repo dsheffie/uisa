@@ -198,6 +198,12 @@ ops:
   # Pascal / the Mac Toolbox).  SP <- SP + 4 + d16; the return is predicted
   # from the RAS like RTS's (the gjr's target is loaded from a7)
   RTD: {any: ["ld.32.gd {T}, 0(a7)", "addi a7, a7, 4", "addi a7, a7, {imm}", "gjr {T}, 0"]}
+  # RTR: CCR <- (SP).W (X N Z V C from its low byte; the system byte is
+  # ignored, so RTR is unprivileged), then PC <- 2(SP).L, SP <- SP + 6. Both
+  # loads come before a7 changes, so a fault in either restarts cleanly; the
+  # return is predicted from the RAS like RTS's (the gjr's target is loaded
+  # from a7)
+  RTR: {any: ["ld.16u.gd x28, 0(a7)", "ld.32.gd {T}, 2(a7)", "addi a7, a7, 6", "wrccr x28", "gjr {T}, 0"]}
   # JSR (A7) / d16(A7): the target is the address before the push, so it is
   # computed into {T} first (tools/flows.py picks a7base when {base} is a7)
   JSR:
@@ -258,7 +264,6 @@ millicode:
   - MOVEC
   - MOVES
   - RTE
-  - RTR
   - TRAP
   - TRAPV
   - STOP
