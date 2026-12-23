@@ -26,6 +26,11 @@ const EntryReg *findEntryReg(const std::string &name) {
 
 const char *regName(int idx) { return (idx >= 0 && idx < 64) ? REG_NAMES[idx] : "?"; }
 
+uint64_t nextSeq() {
+  static uint64_t n = 0;
+  return n++;
+}
+
 Cond invert(Cond c) {
   switch (c) {
     case Cond::EQ: return Cond::NE;

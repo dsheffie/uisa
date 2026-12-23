@@ -301,6 +301,12 @@ static Operand mulhu(CG &cg, Operand a, Operand b) {
 
 static EV pair(Operand lo, Operand hi, Type t) { return EV{lo, t, hi}; }
 
+// C++ leaves the order of a call's arguments unspecified (GCC and clang pick
+// differently), so a call never takes two arguments that emit code, e.g.
+// pair(W(..), W(..)): the instruction order, and from it the register
+// allocation, would depend on the compiler that built ucc. Emit into named
+// temporaries first, in source order.
+
 static EV add64(CG &cg, EV a, EV b) {
   Operand lo = W(cg, Op::Add, a.op, b.op);
   Operand c = (b.op.isImm() && b.op.imm == 0) ? Operand::cst(0) : S(cg, Cond::LTU, lo, b.op);
@@ -311,7 +317,11 @@ static EV sub64(CG &cg, EV a, EV b) {
   Operand lo = W(cg, Op::Sub, a.op, b.op);
   return pair(lo, W(cg, Op::Sub, W(cg, Op::Sub, a.hi, b.hi), bw), a.ty);
 }
-static EV xor64(CG &cg, EV a, Operand m) { return pair(W(cg, Op::Xor, a.op, m), W(cg, Op::Xor, a.hi, m), a.ty); }
+static EV xor64(CG &cg, EV a, Operand m) {
+  Operand lo = W(cg, Op::Xor, a.op, m);
+  Operand hi = W(cg, Op::Xor, a.hi, m);
+  return pair(lo, hi, a.ty);
+}
 
 // Shift a word pair by n (mod 64). Op is Shl, Shr or Sar.
 static EV shift64(CG &cg, Op op, EV a, Operand n) {
@@ -321,13 +331,17 @@ static EV shift64(CG &cg, Op op, EV a, Operand n) {
     if (k == 0) return a;
     if (op == Op::Shl) {
       if (k >= 32) return pair(Operand::cst(0), W(cg, Op::Shl, lo, Operand::cst(k - 32)), a.ty);
-      return pair(W(cg, Op::Shl, lo, Operand::cst(k)),
-                  W(cg, Op::Or, W(cg, Op::Shl, hi, Operand::cst(k)), W(cg, Op::Shr, lo, Operand::cst(32 - k))), a.ty);
+      Operand l = W(cg, Op::Shl, lo, Operand::cst(k));
+      Operand h1 = W(cg, Op::Shl, hi, Operand::cst(k));
+      Operand h2 = W(cg, Op::Shr, lo, Operand::cst(32 - k));
+      return pair(l, W(cg, Op::Or, h1, h2), a.ty);
     }
     Operand fill = op == Op::Sar ? W(cg, Op::Sar, hi, Operand::cst(31)) : Operand::cst(0);
     if (k >= 32) return pair(W(cg, op, hi, Operand::cst(k - 32)), fill, a.ty);
-    return pair(W(cg, Op::Or, W(cg, Op::Shr, lo, Operand::cst(k)), W(cg, Op::Shl, hi, Operand::cst(32 - k))),
-                W(cg, op, hi, Operand::cst(k)), a.ty);
+    Operand l1 = W(cg, Op::Shr, lo, Operand::cst(k));
+    Operand l2 = W(cg, Op::Shl, hi, Operand::cst(32 - k));
+    Operand l = W(cg, Op::Or, l1, l2);
+    return pair(l, W(cg, op, hi, Operand::cst(k)), a.ty);
   }
   // Branch-free. The word shifts use n mod 32 (uisa shifts mask the count);
   // (x >> 1) >> (n ^ 31) is x >> (32 - n) without the n = 0 problem; then
@@ -341,13 +355,21 @@ static EV shift64(CG &cg, Op op, EV a, Operand n) {
   };
   if (op == Op::Shl) {
     Operand l = W(cg, Op::Shl, lo, n);
-    Operand h = W(cg, Op::Or, W(cg, Op::Shl, hi, n), W(cg, Op::Shr, W(cg, Op::Shr, lo, Operand::cst(1)), inv));
-    return pair(W(cg, Op::And, l, keep), sel(h, l), a.ty);
+    Operand h1 = W(cg, Op::Shl, hi, n);
+    Operand h2 = W(cg, Op::Shr, W(cg, Op::Shr, lo, Operand::cst(1)), inv);
+    Operand h = W(cg, Op::Or, h1, h2);
+    Operand rlo = W(cg, Op::And, l, keep);
+    Operand rhi = sel(h, l);
+    return pair(rlo, rhi, a.ty);
   }
-  Operand l = W(cg, Op::Or, W(cg, Op::Shr, lo, n), W(cg, Op::Shl, W(cg, Op::Shl, hi, Operand::cst(1)), inv));
+  Operand l1 = W(cg, Op::Shr, lo, n);
+  Operand l2 = W(cg, Op::Shl, W(cg, Op::Shl, hi, Operand::cst(1)), inv);
+  Operand l = W(cg, Op::Or, l1, l2);
   Operand h = W(cg, op, hi, n);
-  if (op == Op::Shr) return pair(sel(l, h), W(cg, Op::And, h, keep), a.ty);
-  return pair(sel(l, h), sel(h, W(cg, Op::Sar, hi, Operand::cst(31))), a.ty);
+  Operand rlo = sel(l, h);
+  if (op == Op::Shr) return pair(rlo, W(cg, Op::And, h, keep), a.ty);
+  Operand sign = W(cg, Op::Sar, hi, Operand::cst(31));
+  return pair(rlo, sel(h, sign), a.ty);
 }
 
 static void br64(CG &cg, Cond c, EV a, EV b, BasicBlock *t, BasicBlock *f);
@@ -374,8 +396,10 @@ static void divlu(CG &cg, Operand u1, Operand u0, Operand v, Operand *q, Operand
   Operand vn = W(cg, Op::Shl, v, s);
   Operand vn1 = W(cg, Op::Shr, vn, K16), vn0 = W(cg, Op::And, vn, M);
   // u >> (32 - s) without the s = 0 problem, as in shift64
-  Operand un32 = W(cg, Op::Or, W(cg, Op::Shl, u1, s),
-                   W(cg, Op::Shr, W(cg, Op::Shr, u0, Operand::cst(1)), W(cg, Op::Xor, s, Operand::cst(31))));
+  Operand u1s = W(cg, Op::Shl, u1, s);
+  Operand u0h = W(cg, Op::Shr, u0, Operand::cst(1));
+  Operand sinv = W(cg, Op::Xor, s, Operand::cst(31));
+  Operand un32 = W(cg, Op::Or, u1s, W(cg, Op::Shr, u0h, sinv));
   Operand un10 = W(cg, Op::Shl, u0, s);
   Operand un1 = W(cg, Op::Shr, un10, K16), un0 = W(cg, Op::And, un10, M);
   // one quotient digit of (top / vn), with un the next dividend digit
@@ -388,16 +412,18 @@ static void divlu(CG &cg, Operand u1, Operand u0, Operand v, Operand *q, Operand
     cg.cur = L;
     cg.br(Cond::GEU, Operand::reg(qd), B, F, C);
     cg.cur = C;
-    cg.br(Cond::GTU, W(cg, Op::Mul, Operand::reg(qd), vn0),
-          W(cg, Op::Add, W(cg, Op::Shl, Operand::reg(rhat), K16), un), F, D);
+    Operand qv = W(cg, Op::Mul, Operand::reg(qd), vn0);
+    Operand rb = W(cg, Op::Add, W(cg, Op::Shl, Operand::reg(rhat), K16), un);
+    cg.br(Cond::GTU, qv, rb, F, D);
     cg.cur = F;
     cg.copy(qd, W(cg, Op::Add, Operand::reg(qd), Operand::cst(-1)));
     cg.copy(rhat, W(cg, Op::Add, Operand::reg(rhat), vn1));
     cg.br(Cond::LTU, Operand::reg(rhat), B, L, D);
     cg.cur = D;
     // the partial remainder: top * b + un - digit * vn
-    return std::make_pair(Operand::reg(qd),
-                          W(cg, Op::Sub, W(cg, Op::Add, W(cg, Op::Shl, top, K16), un), W(cg, Op::Mul, Operand::reg(qd), vn)));
+    Operand tb = W(cg, Op::Add, W(cg, Op::Shl, top, K16), un);
+    Operand qn = W(cg, Op::Mul, Operand::reg(qd), vn);
+    return std::make_pair(Operand::reg(qd), W(cg, Op::Sub, tb, qn));
   };
   auto d1 = digit(un32, un1, "q1");
   auto d0 = digit(d1.second, un0, "q0");
@@ -415,8 +441,10 @@ static void udivmod64(CG &cg, EV n, EV d, EV *q, EV *r) {
   bool dSmall = d.hi.isImm() && d.hi.imm == 0;    // known at compile time
   bool dWide = d.hi.isImm() && d.hi.imm != 0;
   if (dSmall && n.hi.isImm() && n.hi.imm == 0) {
-    *q = pair(W(cg, Op::DivU, n.op, d.op), Operand::cst(0), u);
-    *r = pair(W(cg, Op::RemU, n.op, d.op), Operand::cst(0), u);
+    Operand qo = W(cg, Op::DivU, n.op, d.op);
+    *q = pair(qo, Operand::cst(0), u);
+    Operand ro = W(cg, Op::RemU, n.op, d.op);
+    *r = pair(ro, Operand::cst(0), u);
     return;
   }
   Reg *ql = cg.var("q"), *qh = cg.var("q.hi"), *rl = cg.var("r"), *rh = cg.var("r.hi");
@@ -480,7 +508,10 @@ static void udivmod64(CG &cg, EV n, EV d, EV *q, EV *r) {
     // remainder tells whether that was one too small
     Operand q0 = W(cg, Op::Shr, dq, W(cg, Op::Xor, Operand::reg(sh), Operand::cst(31)));
     q0 = W(cg, Op::Sub, q0, S(cg, Cond::NE, q0, Operand::cst(0)));
-    EV prod = pair(W(cg, Op::Mul, q0, d.op), W(cg, Op::Add, mulhu(cg, q0, d.op), W(cg, Op::Mul, q0, d.hi)), u);
+    Operand plo = W(cg, Op::Mul, q0, d.op);
+    Operand ph1 = mulhu(cg, q0, d.op);
+    Operand ph2 = W(cg, Op::Mul, q0, d.hi);
+    EV prod = pair(plo, W(cg, Op::Add, ph1, ph2), u);
     EV rem = sub64(cg, n, prod);
     Reg *qq = cg.var("q0"), *r0 = cg.var("r0"), *r1 = cg.var("r0.hi");
     cg.copy(qq, q0);
@@ -542,15 +573,23 @@ static EV arith64(CG &cg, int op, EV a, EV b, Type ct) {
     foldBin64(op, ct.sign, cvalOf(a), shift ? (uint32_t)b.op.imm : cvalOf(b), &r, cg.line);
     return constOf(r, ct);
   }
+  auto bitwise = [&](Op o) {
+    Operand lo = W(cg, o, a.op, b.op);
+    Operand hi = W(cg, o, a.hi, b.hi);
+    return pair(lo, hi, ct);
+  };
   switch (op) {
-    case '&': return pair(W(cg, Op::And, a.op, b.op), W(cg, Op::And, a.hi, b.hi), ct);
-    case '|': return pair(W(cg, Op::Or, a.op, b.op), W(cg, Op::Or, a.hi, b.hi), ct);
-    case '^': return pair(W(cg, Op::Xor, a.op, b.op), W(cg, Op::Xor, a.hi, b.hi), ct);
+    case '&': return bitwise(Op::And);
+    case '|': return bitwise(Op::Or);
+    case '^': return bitwise(Op::Xor);
     case '+': return add64(cg, a, b);
     case '-': return sub64(cg, a, b);
     case '*': {
-      Operand hi = W(cg, Op::Add, W(cg, Op::Add, mulhu(cg, a.op, b.op), W(cg, Op::Mul, a.op, b.hi)),
-                     W(cg, Op::Mul, a.hi, b.op));
+      Operand h1 = mulhu(cg, a.op, b.op);
+      Operand h2 = W(cg, Op::Mul, a.op, b.hi);
+      Operand h12 = W(cg, Op::Add, h1, h2);
+      Operand h3 = W(cg, Op::Mul, a.hi, b.op);
+      Operand hi = W(cg, Op::Add, h12, h3);
       return pair(W(cg, Op::Mul, a.op, b.op), hi, ct);
     }
     case 'L': return shift64(cg, Op::Shl, a, b.op);   // the count's low word (mod 64)
@@ -591,8 +630,11 @@ static Operand lt64(CG &cg, EV a, EV b, bool sign) {
 }
 static Operand cmp64(CG &cg, Cond c, EV a, EV b) {
   switch (c) {
-    case Cond::EQ: case Cond::NE:
-      return S(cg, c, W(cg, Op::Or, W(cg, Op::Xor, a.op, b.op), W(cg, Op::Xor, a.hi, b.hi)), Operand::cst(0));
+    case Cond::EQ: case Cond::NE: {
+      Operand xl = W(cg, Op::Xor, a.op, b.op);
+      Operand xh = W(cg, Op::Xor, a.hi, b.hi);
+      return S(cg, c, W(cg, Op::Or, xl, xh), Operand::cst(0));
+    }
     case Cond::LT: case Cond::LTU: return lt64(cg, a, b, c == Cond::LT);
     case Cond::GT: case Cond::GTU: return lt64(cg, b, a, c == Cond::GT);
     case Cond::GE: case Cond::GEU: return W(cg, Op::Xor, lt64(cg, a, b, c == Cond::GE), Operand::cst(1));
@@ -886,7 +928,9 @@ void CompareExpr::genCond(CG &cg, BasicBlock *t, BasicBlock *f) {
   needValue(b, line);
   Type ct = common(a.ty, b.ty);
   if (ct.is64()) {
-    br64(cg, ct.sign ? c : unsignedCond(c), convert(cg, a, ct), convert(cg, b, ct), t, f);
+    EV ca = convert(cg, a, ct);
+    EV cb = convert(cg, b, ct);
+    br64(cg, ct.sign ? c : unsignedCond(c), ca, cb, t, f);
     return;
   }
   a = convert(cg, a, ct);
