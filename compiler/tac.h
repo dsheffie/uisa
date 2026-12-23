@@ -12,8 +12,10 @@
 #define UCC_TAC_H
 
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct IntrinsicDesc {
@@ -33,9 +35,26 @@ struct EntryReg { const char *name; int reg; };
 class Function;
 class BasicBlock;
 class Instr;
+class Reg;
+
+// Containers keyed by these pointers (std::set<Reg *>, std::map<BasicBlock *, ...>,
+// ...) order by creation, not by address: iterating them decides register
+// choices and code layout, and heap addresses differ between allocators
+// (libc++ on macOS, libstdc++ on Linux), so address order made the millicode
+// depend on the host.  seq is a process-wide creation count, unique across
+// functions; ucc is single-threaded, so it is the same on every host.
+uint64_t nextSeq();
+#define UCC_BY_SEQ(T) \
+  template <> struct std::less<T *> { bool operator()(const T *a, const T *b) const; };
+UCC_BY_SEQ(Reg)
+UCC_BY_SEQ(Instr)
+UCC_BY_SEQ(BasicBlock)
+UCC_BY_SEQ(Function)
+#undef UCC_BY_SEQ
 
 class Reg {
  public:
+  uint64_t seq = nextSeq();
   int id;
   std::string name;
   Function *fn;
@@ -88,6 +107,7 @@ enum class Op {
 
 class Instr {
  public:
+  uint64_t seq = nextSeq();
   Op op;
   Reg *dst = nullptr;
   std::vector<Operand> a;
@@ -110,6 +130,7 @@ class Instr {
 
 class BasicBlock {
  public:
+  uint64_t seq = nextSeq();
   int id;
   std::string name;
   Function *fn;
@@ -130,6 +151,7 @@ class BasicBlock {
 
 class Function {
  public:
+  uint64_t seq = nextSeq();
   std::string name;
   bool isEntry = false;          // millicode entry point (dispatched, never called)
   bool isAsm = false;            // hand-written routine declared with asm("..."): no body, fixed registers
@@ -160,6 +182,23 @@ class Function {
   }
   void print(FILE *f) const;
   void rebuildEdges();
+};
+
+#define UCC_BY_SEQ(T) \
+  inline bool std::less<T *>::operator()(const T *a, const T *b) const { return a->seq < b->seq; }
+UCC_BY_SEQ(Reg)
+UCC_BY_SEQ(Instr)
+UCC_BY_SEQ(BasicBlock)
+UCC_BY_SEQ(Function)
+#undef UCC_BY_SEQ
+
+// std::pair compares its pointers with the built-in <, i.e. by address: sets of
+// Reg pairs take this instead
+struct RegPairLess {
+  bool operator()(const std::pair<Reg *, Reg *> &x, const std::pair<Reg *, Reg *> &y) const {
+    if (x.first->seq != y.first->seq) return x.first->seq < y.first->seq;
+    return x.second->seq < y.second->seq;
+  }
 };
 
 struct Program {

@@ -22,7 +22,7 @@ struct AllocProblem {
   struct CallSite { Function *caller, *callee; std::vector<Reg *> liveAcross; int line; };
   std::vector<Reg *> vals;                          // every value of every function
   std::map<Function *, std::vector<Reg *>> fvals;   // per function
-  std::set<std::pair<Reg *, Reg *>> edges;          // interference (a < b by id order of vals)
+  std::set<std::pair<Reg *, Reg *>, RegPairLess> edges;          // interference (a < b by id order of vals)
   std::vector<Pref> prefs;
   std::vector<CallSite> calls;
   std::map<Function *, int> maxLive;
