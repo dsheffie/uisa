@@ -15,13 +15,14 @@ of SSA with parallel copies, and allocates registers for the whole program at
 once with z3.
 
 ```
-make compiler                       # CMake build into build/compiler (needs flex, bison 3, z3, python3 + PyYAML)
+make compiler                       # CMake build into build/compiler (needs flex, bison 3, python3 + PyYAML)
 build/compiler/ucc [-o out.s] [-v] [--dump-tac] [-O0|-O2] [--rlimit n] file.c
 python3 compiler/tests/test_ucc.py [iterations [name]]  # compiler tests (also run by `make`)
 ```
 
-z3 is found under `/opt/local` (MacPorts: `sudo port install z3`),
-`/opt/homebrew` or `/usr/local`. `-v` prints the size of the allocation
+The first build downloads z3 (a pinned version, `Z3_VERSION` in
+`CMakeLists.txt`) and builds it, which needs a C++20 compiler and takes some
+minutes; an installed z3 is not used. `-v` prints the size of the allocation
 problem, the move cost z3 reached, the greedy allocation's cost and the z3
 resource units used.
 
