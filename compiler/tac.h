@@ -37,20 +37,18 @@ class BasicBlock;
 class Instr;
 class Reg;
 
-// Containers keyed by these pointers (std::set<Reg *>, std::map<BasicBlock *, ...>,
-// ...) order by creation, not by address: iterating them decides register
-// choices and code layout, and heap addresses differ between allocators
-// (libc++ on macOS, libstdc++ on Linux), so address order made the millicode
-// depend on the host.  seq is a process-wide creation count, unique across
-// functions; ucc is single-threaded, so it is the same on every host.
+// Containers keyed by these pointers take BySeq (std::set<Reg *, BySeq>,
+// std::map<BasicBlock *, X, BySeq>, ...): they order by creation, not by
+// address. Iterating them decides register choices and code layout, and heap
+// addresses differ between allocators (libc++ on macOS, libstdc++ on Linux).
+// seq is a process-wide creation count, unique across functions; ucc is
+// single-threaded, so it is the same on every host. (Not a std::less<T *>
+// specialization: the library may assume std::less<T *> is the built-in
+// pointer order, and libc++ does, so one set ends up with two orders.)
 uint64_t nextSeq();
-#define UCC_BY_SEQ(T) \
-  template <> struct std::less<T *> { bool operator()(const T *a, const T *b) const; };
-UCC_BY_SEQ(Reg)
-UCC_BY_SEQ(Instr)
-UCC_BY_SEQ(BasicBlock)
-UCC_BY_SEQ(Function)
-#undef UCC_BY_SEQ
+struct BySeq {
+  template <class T> bool operator()(const T *a, const T *b) const { return a->seq < b->seq; }
+};
 
 class Reg {
  public:
@@ -140,7 +138,7 @@ class BasicBlock {
   BasicBlock *idom = nullptr;
   std::vector<BasicBlock *> dtree;
   std::vector<BasicBlock *> dfrontier;
-  std::set<Reg *> phiVars;
+  std::set<Reg *, BySeq> phiVars;
   int loopDepth = 0;
   int rpo = 0;
   BasicBlock(int id, std::string name, Function *fn) : id(id), name(std::move(name)), fn(fn) {}
@@ -167,7 +165,7 @@ class Function {
   std::vector<Reg *> retRegs;    // the registers the result words are returned in
   std::vector<BasicBlock *> blocks;
   std::vector<Reg *> regs;
-  std::set<Function *> callees;
+  std::set<Function *, BySeq> callees;
   int nextBlock = 0;
   Function(std::string name) : name(std::move(name)) {}
   Reg *newReg(const std::string &n) {
@@ -184,16 +182,7 @@ class Function {
   void rebuildEdges();
 };
 
-#define UCC_BY_SEQ(T) \
-  inline bool std::less<T *>::operator()(const T *a, const T *b) const { return a->seq < b->seq; }
-UCC_BY_SEQ(Reg)
-UCC_BY_SEQ(Instr)
-UCC_BY_SEQ(BasicBlock)
-UCC_BY_SEQ(Function)
-#undef UCC_BY_SEQ
-
-// std::pair compares its pointers with the built-in <, i.e. by address: sets of
-// Reg pairs take this instead
+// Reg pairs by creation (std::pair's own < would compare the addresses)
 struct RegPairLess {
   bool operator()(const std::pair<Reg *, Reg *> &x, const std::pair<Reg *, Reg *> &y) const {
     if (x.first->seq != y.first->seq) return x.first->seq < y.first->seq;

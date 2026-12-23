@@ -55,7 +55,7 @@ static void syncPhis(Function *f) {
 
 static std::vector<BasicBlock *> reversePostorder(Function *f) {
   std::vector<BasicBlock *> post;
-  std::set<BasicBlock *> seen;
+  std::set<BasicBlock *, BySeq> seen;
   std::function<void(BasicBlock *)> dfs = [&](BasicBlock *b) {
     seen.insert(b);
     for (BasicBlock *s : b->succs)
@@ -71,7 +71,7 @@ static std::vector<BasicBlock *> reversePostorder(Function *f) {
 static void pruneUnreachable(Function *f) {
   f->rebuildEdges();
   std::vector<BasicBlock *> rpo = reversePostorder(f);
-  std::set<BasicBlock *> keep(rpo.begin(), rpo.end());
+  std::set<BasicBlock *, BySeq> keep(rpo.begin(), rpo.end());
   for (BasicBlock *b : f->blocks)
     if (!keep.count(b)) delete b;
   f->blocks = rpo;
@@ -141,10 +141,10 @@ class LengauerTarjanDominators {
   std::vector<BasicBlock *> &blocks;
   BasicBlock *root = nullptr;
   long dfsCounter = 1;
-  std::map<BasicBlock *, BasicBlock *> Parent, Ancestor, Label;
-  std::map<BasicBlock *, std::set<BasicBlock *>> Buckets;
+  std::map<BasicBlock *, BasicBlock *, BySeq> Parent, Ancestor, Label;
+  std::map<BasicBlock *, std::set<BasicBlock *, BySeq>, BySeq> Buckets;
   std::map<long, BasicBlock *> Ndfs;
-  std::map<BasicBlock *, long> Sdno;
+  std::map<BasicBlock *, long, BySeq> Sdno;
 
   void DFS(BasicBlock *bb) {
     Sdno.at(bb) = dfsCounter;
@@ -193,7 +193,7 @@ class LengauerTarjanDominators {
       }
       Buckets[Ndfs.at(sdom_w)].insert(w);
       Link(Parent.at(w), w);
-      std::set<BasicBlock *> &pBucket = Buckets[Parent.at(w)];
+      std::set<BasicBlock *, BySeq> &pBucket = Buckets[Parent.at(w)];
       for (BasicBlock *v : pBucket) {
         BasicBlock *u = Eval(v);
         v->idom = (Sdno.at(u) < Sdno.at(v)) ? u : Parent.at(w);
@@ -242,7 +242,7 @@ void computeLoopDepth(Function *f) {
   for (BasicBlock *t : f->blocks)
     for (BasicBlock *h : t->succs) {
       if (!dominates(h, t)) continue;
-      std::set<BasicBlock *> loop{h};
+      std::set<BasicBlock *, BySeq> loop{h};
       std::vector<BasicBlock *> work{t};
       while (!work.empty()) {
         BasicBlock *b = work.back();
@@ -264,9 +264,9 @@ void buildSSA(Function *f) {
   computeDominance(f);
 
   // liveness of source variables (Decaf's insertPhis pruning)
-  std::map<BasicBlock *, std::set<Reg *>> uses, defs, liveIn, liveOut;
-  std::map<Reg *, std::set<BasicBlock *>> defsites;
-  std::map<Reg *, int> useLine;
+  std::map<BasicBlock *, std::set<Reg *, BySeq>, BySeq> uses, defs, liveIn, liveOut;
+  std::map<Reg *, std::set<BasicBlock *, BySeq>, BySeq> defsites;
+  std::map<Reg *, int, BySeq> useLine;
   for (BasicBlock *b : f->blocks) {
     for (Instr *i : b->ins) {
       for (auto &o : i->a)
@@ -289,9 +289,9 @@ void buildSSA(Function *f) {
     changed = false;
     for (auto it = f->blocks.rbegin(); it != f->blocks.rend(); ++it) {
       BasicBlock *b = *it;
-      std::set<Reg *> out;
+      std::set<Reg *, BySeq> out;
       for (BasicBlock *s : b->succs) out.insert(liveIn[s].begin(), liveIn[s].end());
-      std::set<Reg *> in = uses[b];
+      std::set<Reg *, BySeq> in = uses[b];
       for (Reg *r : out)
         if (!defs[b].count(r)) in.insert(r);
       if (out != liveOut[b] || in != liveIn[b]) {
@@ -308,11 +308,11 @@ void buildSSA(Function *f) {
   if (g_errors) return;
 
   // phi placement on the iterated dominance frontier, pruned by liveness
-  std::map<Instr *, Reg *> phiVar;
+  std::map<Instr *, Reg *, BySeq> phiVar;
   for (auto &ds : defsites) {
     Reg *v = ds.first;
     std::vector<BasicBlock *> work(ds.second.begin(), ds.second.end());
-    std::set<BasicBlock *> has, inWork(ds.second.begin(), ds.second.end());
+    std::set<BasicBlock *, BySeq> has, inWork(ds.second.begin(), ds.second.end());
     while (!work.empty()) {
       BasicBlock *x = work.back();
       work.pop_back();
@@ -330,7 +330,7 @@ void buildSSA(Function *f) {
   }
 
   // renaming along the dominator tree
-  std::map<Reg *, std::vector<Reg *>> stacks;
+  std::map<Reg *, std::vector<Reg *>, BySeq> stacks;
   auto fresh = [&](Reg *v) {
     Reg *r = f->newReg(v->name);
     r->var = v;
@@ -510,7 +510,7 @@ static void sinkCopiesBelowPhis(Function *f) {
 }
 
 static bool copyPropagate(Function *f) {
-  std::map<Reg *, Operand> repl;
+  std::map<Reg *, Operand, BySeq> repl;
   for (BasicBlock *b : f->blocks)
     for (Instr *i : b->ins)
       if (i->op == Op::Copy && i->dst && (i->a[0].isReg() || i->a[0].isImm())) {
@@ -542,7 +542,7 @@ bool eliminateDeadCode(Function *f) {
   bool any = false, changed = true;
   while (changed) {
     changed = false;
-    std::map<Reg *, int> uses;
+    std::map<Reg *, int, BySeq> uses;
     for (BasicBlock *b : f->blocks)
       for (Instr *i : b->ins)
         for (auto &o : i->a)

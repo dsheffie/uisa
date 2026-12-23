@@ -784,7 +784,7 @@ static void assignSym(CG &cg, Sym *s, EV v) {
   symWords(*s, dst);
   evWords(v, src);
   if (dst.size() != src.size()) return;   // a type error, already reported
-  std::set<Reg *> mine(dst.begin(), dst.end());
+  std::set<Reg *, BySeq> mine(dst.begin(), dst.end());
   bool overlap = false;
   for (size_t k = 1; k < src.size(); k++)
     if (src[k].isReg() && mine.count(src[k].r)) overlap = true;

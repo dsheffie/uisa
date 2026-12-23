@@ -78,7 +78,7 @@ static void stopOnErrors() {
 
 // No recursion; every chain of nested calls fits the hardware return stack.
 static void checkCallGraph(Program *p) {
-  std::map<Function *, int> state, depth;
+  std::map<Function *, int, BySeq> state, depth;
   std::vector<Function *> path;
   std::function<int(Function *)> visit = [&](Function *f) -> int {
     if (state[f] == 2) return depth[f];
