@@ -41,10 +41,11 @@ doc/uisa.pdf: spec/uisa.yaml spec/flows.yaml doc/intro.md tools/gen_pdf.py tools
 
 pdf: doc/uisa.pdf
 
-# the millicode C compiler (compiler/, CMake; needs flex, bison and z3)
+# the millicode C compiler (compiler/, CMake; needs flex and bison; the first
+# build downloads and builds z3)
 compiler:
 	cmake -S compiler -B build/compiler -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
-	cmake --build build/compiler -j8 >/dev/null
+	cmake --build build/compiler --target ucc -j8 >/dev/null
 
 test: $(GEN) compiler
 	python3 tests/selftest.py
