@@ -50,23 +50,23 @@ static int moveCost(const PrefMap &prefs, int *total) {
 // Greedy preference-biased coloring; false if some value finds no register.
 static bool greedyAllocate(Program *p, AllocProblem &ap, const PrefMap &prefs) {
   const int K = numColors();
-  std::map<Reg *, std::vector<Reg *>> adj;
+  std::map<Reg *, std::vector<Reg *>, BySeq> adj;
   for (auto &e : ap.edges) {
     adj[e.first].push_back(e.second);
     adj[e.second].push_back(e.first);
   }
-  std::map<Reg *, std::vector<std::pair<Reg *, int>>> partners;
+  std::map<Reg *, std::vector<std::pair<Reg *, int>>, BySeq> partners;
   for (auto &pw : prefs) {
     partners[pw.first.first].push_back({pw.first.second, pw.second});
     partners[pw.first.second].push_back({pw.first.first, pw.second});
   }
-  std::map<Reg *, std::set<Function *>> across;   // callees a value is live across
+  std::map<Reg *, std::set<Function *, BySeq>, BySeq> across;   // callees a value is live across
   for (auto &cs : ap.calls)
     for (Reg *v : cs.liveAcross) across[v].insert(cs.callee);
   for (Reg *v : ap.vals) v->color = -1;
 
-  std::map<Function *, std::set<int>> used;   // registers f and its callees write
-  std::set<Function *> done;
+  std::map<Function *, std::set<int>, BySeq> used;   // registers f and its callees write
+  std::set<Function *, BySeq> done;
   bool ok = true;
   std::function<void(Function *)> visit = [&](Function *f) {
     if (done.count(f)) return;
@@ -76,7 +76,7 @@ static bool greedyAllocate(Program *p, AllocProblem &ap, const PrefMap &prefs) {
     std::vector<Reg *> order(f->entryRegs.begin(), f->entryRegs.end());
     order.insert(order.end(), f->params.begin(), f->params.end());
     std::vector<BasicBlock *> rpo;
-    std::set<BasicBlock *> seen;
+    std::set<BasicBlock *, BySeq> seen;
     std::function<void(BasicBlock *)> dfs = [&](BasicBlock *b) {
       seen.insert(b);
       for (BasicBlock *s : b->succs)
@@ -129,7 +129,7 @@ static bool greedyAllocate(Program *p, AllocProblem &ap, const PrefMap &prefs) {
   // local improvement: move single values to a register more of their
   // partners use. A helper's value only moves to a register the helper
   // already writes, so no caller's live-across constraint can break.
-  std::map<Reg *, Function *> owner;
+  std::map<Reg *, Function *, BySeq> owner;
   for (auto &fv : ap.fvals)
     for (Reg *v : fv.second) owner[v] = fv.first;
   for (int round = 0; round < 20; round++) {
@@ -165,16 +165,16 @@ struct Neighbourhoods {
   Program *p;
   AllocProblem &ap;
   const PrefMap &prefs;
-  const std::map<Reg *, int> &idx;
+  const std::map<Reg *, int, BySeq> &idx;
   int K = numColors();
-  std::map<Reg *, std::vector<Reg *>> adj, partners;
-  std::map<Reg *, Function *> owner;
+  std::map<Reg *, std::vector<Reg *>, BySeq> adj, partners;
+  std::map<Reg *, Function *, BySeq> owner;
   // call-clobber pairs: a value live across a call never shares a register
   // with any value of the callee or its callees
-  std::map<Reg *, std::vector<Reg *>> clobber;
+  std::map<Reg *, std::vector<Reg *>, BySeq> clobber;
   std::vector<std::vector<Reg *>> loops;   // values of each natural loop, innermost first
 
-  Neighbourhoods(Program *p, AllocProblem &ap, const PrefMap &prefs, const std::map<Reg *, int> &idx)
+  Neighbourhoods(Program *p, AllocProblem &ap, const PrefMap &prefs, const std::map<Reg *, int, BySeq> &idx)
       : p(p), ap(ap), prefs(prefs), idx(idx) {
     auto byIdx = [&](Reg *a, Reg *b) { return idx.at(a) < idx.at(b); };
     for (auto &e : ap.edges) {
@@ -188,18 +188,18 @@ struct Neighbourhoods {
     }
     for (auto &fv : ap.fvals)
       for (Reg *v : fv.second) owner[v] = fv.first;
-    std::map<Function *, std::vector<Reg *>> closureVals;
-    std::function<void(Function *, Function *, std::set<Function *> &)> close =
-        [&](Function *root, Function *f, std::set<Function *> &seen) {
+    std::map<Function *, std::vector<Reg *>, BySeq> closureVals;
+    std::function<void(Function *, Function *, std::set<Function *, BySeq> &)> close =
+        [&](Function *root, Function *f, std::set<Function *, BySeq> &seen) {
           if (!seen.insert(f).second) return;
           for (Reg *v : ap.fvals[f]) closureVals[root].push_back(v);
           for (Function *g : f->callees) close(root, g, seen);
         };
     for (Function *f : p->funcs) {
-      std::set<Function *> seen;
+      std::set<Function *, BySeq> seen;
       close(f, f, seen);
     }
-    std::map<Reg *, std::set<Reg *, decltype(byIdx)>> cl;
+    std::map<Reg *, std::set<Reg *, decltype(byIdx)>, BySeq> cl;
     for (auto &cs : ap.calls)
       for (Reg *v : cs.liveAcross)
         for (Reg *w : closureVals[cs.callee]) {
@@ -217,8 +217,8 @@ struct Neighbourhoods {
   void findLoops() {
     std::vector<std::pair<int, std::vector<Reg *>>> found;
     for (Function *f : p->funcs) {
-      std::map<BasicBlock *, std::set<BasicBlock *>> bodies;   // by header
-      std::map<BasicBlock *, int> state;   // 1 on the DFS stack, 2 done
+      std::map<BasicBlock *, std::set<BasicBlock *, BySeq>, BySeq> bodies;   // by header
+      std::map<BasicBlock *, int, BySeq> state;   // 1 on the DFS stack, 2 done
       std::vector<std::pair<BasicBlock *, BasicBlock *>> back;
       std::function<void(BasicBlock *)> dfs = [&](BasicBlock *b) {
         state[b] = 1;
@@ -231,7 +231,7 @@ struct Neighbourhoods {
       if (f->blocks.empty()) continue;   // hand-written routine
       dfs(f->blocks[0]);
       for (auto &be : back) {
-        std::set<BasicBlock *> &body = bodies[be.second];
+        std::set<BasicBlock *, BySeq> &body = bodies[be.second];
         body.insert(be.second);
         std::vector<BasicBlock *> work = {be.first};
         while (!work.empty()) {
@@ -243,12 +243,12 @@ struct Neighbourhoods {
       }
       for (BasicBlock *h : f->blocks) {   // program order of headers
         if (!bodies.count(h)) continue;
-        const std::set<BasicBlock *> &body = bodies[h];
-        std::set<BasicBlock *> own = body;
+        const std::set<BasicBlock *, BySeq> &body = bodies[h];
+        std::set<BasicBlock *, BySeq> own = body;
         for (auto &ob : bodies)
           if (ob.first != h && body.count(ob.first) && ob.second.size() < body.size())
             for (BasicBlock *b : ob.second) own.erase(b);
-        std::set<Reg *> seen;
+        std::set<Reg *, BySeq> seen;
         std::vector<Reg *> vals;
         auto add = [&](Reg *v) {
           if (idx.count(v) && seen.insert(v).second) vals.push_back(v);
@@ -271,7 +271,7 @@ struct Neighbourhoods {
   // seeds, then their preference webs, then one hop of interference
   std::vector<Reg *> around(const std::vector<Reg *> &seeds, size_t cap, bool grow = true) {
     std::vector<Reg *> N;
-    std::set<Reg *> in;
+    std::set<Reg *, BySeq> in;
     auto add = [&](Reg *v) {
       if (N.size() < cap && v->precolor < 0 && in.insert(v).second) N.push_back(v);
     };
@@ -286,15 +286,15 @@ struct Neighbourhoods {
 
   // Optimal colors for N with everything else fixed at cur; false if z3 ran
   // out of budget.
-  bool solve(const std::vector<Reg *> &N, const std::map<Reg *, int> &cur, double budget,
-             std::map<Reg *, int> *out, double *used) {
-    std::set<Reg *> in(N.begin(), N.end());
+  bool solve(const std::vector<Reg *> &N, const std::map<Reg *, int, BySeq> &cur, double budget,
+             std::map<Reg *, int, BySeq> *out, double *used) {
+    std::set<Reg *, BySeq> in(N.begin(), N.end());
     z3::context c;
     z3::optimize o(c);
     z3::params q(c);
     q.set("rlimit", (unsigned)std::max(1.0, budget));
     o.set(q);
-    std::map<Reg *, std::vector<z3::expr>> B;
+    std::map<Reg *, std::vector<z3::expr>, BySeq> B;
     for (Reg *v : N) {
       std::vector<bool> ok(K + 1, true);
       for (Reg *w : adj[v])
@@ -358,7 +358,7 @@ void allocateRegisters(Program *p, AllocProblem &ap, unsigned rlimit, bool optim
 
   // everything below is keyed and ordered by a value's index in ap.vals,
   // never by pointer, so z3 sees the same problem on every run
-  std::map<Reg *, int> idx;
+  std::map<Reg *, int, BySeq> idx;
   for (Reg *v : ap.vals) idx[v] = (int)idx.size();
   auto byIdx = [&](Reg *a, Reg *b) { return idx.at(a) < idx.at(b); };
 
@@ -388,7 +388,7 @@ void allocateRegisters(Program *p, AllocProblem &ap, unsigned rlimit, bool optim
   z3::params prm(c);
   prm.set("rlimit", rlimit);
   opt.set(prm);
-  std::map<Reg *, std::vector<z3::expr>> B;
+  std::map<Reg *, std::vector<z3::expr>, BySeq> B;
   for (Reg *v : ap.vals) {
     z3::expr_vector vs(c);
     std::vector<z3::expr> bits;
@@ -412,7 +412,7 @@ void allocateRegisters(Program *p, AllocProblem &ap, unsigned rlimit, bool optim
     for (int k = 0; k < K; k++) opt.add(!B.at(e.first)[k] || !B.at(e.second)[k]);
 
   // used[g][r]: g, or a function it calls, writes x(r+1)
-  std::map<Function *, std::vector<z3::expr>> U;
+  std::map<Function *, std::vector<z3::expr>, BySeq> U;
   for (Function *f : p->funcs) {
     if (f->isEntry) continue;
     std::vector<z3::expr> u;
@@ -440,7 +440,7 @@ void allocateRegisters(Program *p, AllocProblem &ap, unsigned rlimit, bool optim
     opt.add_soft(s, (unsigned)pw.second);
   }
 
-  std::map<Reg *, int> cur;   // the best allocation so far
+  std::map<Reg *, int, BySeq> cur;   // the best allocation so far
   if (haveGreedy)
     for (Reg *v : ap.vals) {
       cur[v] = v->color;
@@ -511,13 +511,13 @@ void allocateRegisters(Program *p, AllocProblem &ap, unsigned rlimit, bool optim
     *optimal = false;
     if (left <= 0) return false;
     double used = 0;
-    std::map<Reg *, int> got;
+    std::map<Reg *, int, BySeq> got;
     bool ok = nb.solve(N, cur, std::min(left, std::max(2e6, rlimit / 40.0)), &got, &used);
     spent += used;
     steps++;
     if (!ok) return true;
     *optimal = true;
-    std::map<Reg *, int> save = cur;
+    std::map<Reg *, int, BySeq> save = cur;
     for (auto &g : got) cur[g.first] = g.second;
     for (Reg *v : ap.vals) v->color = cur[v];
     int nc = moveCost(prefs, nullptr);
@@ -545,7 +545,7 @@ void allocateRegisters(Program *p, AllocProblem &ap, unsigned rlimit, bool optim
     for (auto &pw : prefs)
       if (cur[pw.first.first] != cur[pw.first.second]) bad.push_back({pw.second, pw.first});
     std::stable_sort(bad.begin(), bad.end(), [](auto &x, auto &y) { return x.first > y.first; });
-    std::set<Reg *> tried;
+    std::set<Reg *, BySeq> tried;
     for (auto &bp : bad) {
       Reg *a = bp.second.first, *b = bp.second.second;
       if (cur[a] == cur[b] || (tried.count(a) && tried.count(b))) continue;

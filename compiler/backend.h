@@ -21,11 +21,11 @@ struct AllocProblem {
   struct Pref { Reg *a, *b; int weight; };
   struct CallSite { Function *caller, *callee; std::vector<Reg *> liveAcross; int line; };
   std::vector<Reg *> vals;                          // every value of every function
-  std::map<Function *, std::vector<Reg *>> fvals;   // per function
+  std::map<Function *, std::vector<Reg *>, BySeq> fvals;   // per function
   std::set<std::pair<Reg *, Reg *>, RegPairLess> edges;          // interference (a < b by id order of vals)
   std::vector<Pref> prefs;
   std::vector<CallSite> calls;
-  std::map<Function *, int> maxLive;
+  std::map<Function *, int, BySeq> maxLive;
 };
 
 // Liveness, interference, copy preferences and live-across-call sets.

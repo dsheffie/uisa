@@ -48,9 +48,9 @@ static bool writesGuestRegs(Instr *i) {
 
 // v = copy d3 feeding uses in the same block: name d3 in the uses instead.
 static void forwardGuestReads(Function *f) {
-  std::map<Reg *, std::vector<std::pair<Instr *, size_t>>> uses;
-  std::map<Reg *, BasicBlock *> useBlock;
-  std::set<Reg *> multiBlock;
+  std::map<Reg *, std::vector<std::pair<Instr *, size_t>>, BySeq> uses;
+  std::map<Reg *, BasicBlock *, BySeq> useBlock;
+  std::set<Reg *, BySeq> multiBlock;
   for (BasicBlock *b : f->blocks)
     for (Instr *i : b->ins)
       for (size_t k = 0; k < i->a.size(); k++)
@@ -248,11 +248,11 @@ static int edgeWeight(BasicBlock *p, BasicBlock *s) {
 }
 
 struct FnLive {
-  std::map<BasicBlock *, std::set<Reg *>> liveIn, liveOut;
+  std::map<BasicBlock *, std::set<Reg *, BySeq>, BySeq> liveIn, liveOut;
 };
 
 static void computeLiveness(Function *f, FnLive &L) {
-  std::map<BasicBlock *, std::set<Reg *>> uses, defs, phiDefs;
+  std::map<BasicBlock *, std::set<Reg *, BySeq>, BySeq> uses, defs, phiDefs;
   for (BasicBlock *b : f->blocks)
     for (Instr *i : b->ins) {
       if (i->op == Op::Phi) {
@@ -268,7 +268,7 @@ static void computeLiveness(Function *f, FnLive &L) {
     changed = false;
     for (auto it = f->blocks.rbegin(); it != f->blocks.rend(); ++it) {
       BasicBlock *b = *it;
-      std::set<Reg *> out;
+      std::set<Reg *, BySeq> out;
       for (BasicBlock *s : b->succs) {
         for (Reg *r : L.liveIn[s])
           if (!phiDefs[s].count(r)) out.insert(r);
@@ -278,7 +278,7 @@ static void computeLiveness(Function *f, FnLive &L) {
             if (i->preds[k] == b && i->a[k].isReg()) out.insert(i->a[k].r);
         }
       }
-      std::set<Reg *> in = uses[b];
+      std::set<Reg *, BySeq> in = uses[b];
       in.insert(phiDefs[b].begin(), phiDefs[b].end());
       for (Reg *r : out)
         if (!defs[b].count(r)) in.insert(r);
@@ -291,7 +291,7 @@ static void computeLiveness(Function *f, FnLive &L) {
   }
 }
 
-static std::string names(const std::set<Reg *> &s) {   // in creation order, not pointer order
+static std::string names(const std::set<Reg *, BySeq> &s) {   // in creation order, not pointer order
   std::vector<Reg *> v(s.begin(), s.end());
   std::sort(v.begin(), v.end(), [](Reg *a, Reg *b) { return a->id < b->id; });
   std::string r;
@@ -300,7 +300,7 @@ static std::string names(const std::set<Reg *> &s) {   // in creation order, not
 }
 
 void buildAllocProblem(Program *p, AllocProblem &ap) {
-  std::map<Reg *, int> order;
+  std::map<Reg *, int, BySeq> order;
   auto addVal = [&](Function *f, Reg *r) {
     if (order.count(r)) return;
     order[r] = (int)ap.vals.size();
@@ -339,8 +339,8 @@ void buildAllocProblem(Program *p, AllocProblem &ap) {
     FnLive L;
     computeLiveness(f, L);
     int maxLive = 0, worstLine = 0;
-    std::set<Reg *> worst;
-    auto note = [&](const std::set<Reg *> &live, int line) {
+    std::set<Reg *, BySeq> worst;
+    auto note = [&](const std::set<Reg *, BySeq> &live, int line) {
       if ((int)live.size() <= maxLive) return;
       maxLive = (int)live.size();
       worst = live;
@@ -348,7 +348,7 @@ void buildAllocProblem(Program *p, AllocProblem &ap) {
     };
     for (BasicBlock *b : f->blocks) {
       int w = weightOf(b);
-      std::set<Reg *> live = L.liveOut[b];
+      std::set<Reg *, BySeq> live = L.liveOut[b];
       for (auto it = b->ins.rbegin(); it != b->ins.rend(); ++it) {
         Instr *i = *it;
         if (i->op == Op::Phi) break;
@@ -379,7 +379,7 @@ void buildAllocProblem(Program *p, AllocProblem &ap) {
           if (Reg *d1 = (*(it2 - 1))->dst) edge(d1, i->dst);
         }
         if (i->dst) {
-          std::set<Reg *> after = live;
+          std::set<Reg *, BySeq> after = live;
           after.insert(i->dst);
           note(after, i->line);
           for (Reg *v : live) {
@@ -402,7 +402,7 @@ void buildAllocProblem(Program *p, AllocProblem &ap) {
         note(live, i->line);
       }
       // phis are defined together at the top of the block
-      std::set<Reg *> top = live;
+      std::set<Reg *, BySeq> top = live;
       for (Instr *i : b->ins) {
         if (i->op != Op::Phi) break;
         top.insert(i->dst);
@@ -415,7 +415,7 @@ void buildAllocProblem(Program *p, AllocProblem &ap) {
       }
       note(top, b->ins.empty() ? 0 : b->ins[0]->line);
       if (b == f->blocks[0]) {   // parameters and entry-ABI values arrive together
-        std::set<Reg *> entry = top;
+        std::set<Reg *, BySeq> entry = top;
         entry.insert(f->params.begin(), f->params.end());
         entry.insert(f->entryRegs.begin(), f->entryRegs.end());
         for (Reg *r : f->params)
@@ -435,8 +435,8 @@ void buildAllocProblem(Program *p, AllocProblem &ap) {
 // A necessary condition for whole-program allocation: along every call chain,
 // the values live across each call plus what the callee needs must fit.
 void checkPressure(Program *p, AllocProblem &ap) {
-  std::map<Function *, int> need;
-  std::map<Function *, std::string> why;
+  std::map<Function *, int, BySeq> need;
+  std::map<Function *, std::string, BySeq> why;
   std::function<int(Function *)> needOf = [&](Function *f) -> int {
     if (need.count(f)) return need[f];
     int n = ap.maxLive[f];
@@ -474,7 +474,7 @@ void verifyAllocation(Program *p, AllocProblem &ap) {
       fatal(0, "internal: interfering %s and %s share x%d", e.first->str().c_str(), e.second->str().c_str(),
             e.first->color);
   // registers each function may write, including everything its callees write
-  std::map<Function *, std::set<int>> used;
+  std::map<Function *, std::set<int>, BySeq> used;
   std::function<const std::set<int> &(Function *)> usedOf = [&](Function *f) -> const std::set<int> & {
     if (used.count(f)) return used[f];
     std::set<int> s;
@@ -769,7 +769,7 @@ static void splitCriticalEdges(Function *f) {
 // Callers already keep values live across a call to f out of them, so f can
 // use one as scratch wherever it holds nothing live.
 static const std::set<int> &writtenRegs(Function *f) {
-  static std::map<Function *, std::set<int>> memo;
+  static std::map<Function *, std::set<int>, BySeq> memo;
   auto it = memo.find(f);
   if (it != memo.end()) return it->second;
   std::set<int> &w = memo[f];
@@ -800,7 +800,7 @@ static void emitFunction(Function *f, FILE *out) {
   computeLiveness(f, live);
   // each block's body, including the phi copies on its (unique, after edge
   // splitting) outgoing edge
-  std::map<BasicBlock *, std::vector<AsmLine>> body;
+  std::map<BasicBlock *, std::vector<AsmLine>, BySeq> body;
   int line = f->line;
   for (BasicBlock *b : f->blocks) {
     Emitter B;
