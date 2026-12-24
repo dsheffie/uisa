@@ -54,6 +54,7 @@ test: $(GEN) compiler
 	c++ -std=c++17 -O1 -Wall -Wextra -Ibuild -o build/test_cxx tests/test_cxx.cc
 	./build/test_cxx
 	python3 compiler/tests/test_ucc.py
+	python3 compiler/prog/test_prog.py 100
 	python3 tests/softfloat/test_fx80.py 20000
 	python3 tests/fpu/test_fpu.py 20000
 	$(MAKE) -C $(Q800SIM)/softfloat/build/Linux-x86_64-GCC >/dev/null

@@ -1,10 +1,14 @@
 /* main.cpp: ucc, the uisa millicode compiler driver.
  *
- *   ucc [-o out.s] [-v] [--dump-tac] [-O0|-O2] [--rlimit n] file.c
+ *   ucc [-o out.s] [-v] [--dump-tac] [-O0|-O2] [--rlimit n] [--program] file.c
  *
  * Pipeline: parse -> TAC -> CFG cleanup -> SSA -> SSA cleanups -> call-graph
  * checks (no recursion, return-stack depth) -> legalization -> liveness and
  * interference -> pressure check -> z3 allocation -> uisa assembly.
+ *
+ * --program compiles an ordinary C program instead (progback.cpp): the same
+ * front end and SSA passes, then out of SSA, a graph-colouring allocator
+ * with spills, a stack and a calling convention.
  */
 #include <cstdarg>
 #include <cstdio>
@@ -24,6 +28,7 @@ namespace spec {
 
 const char *g_srcName = "<stdin>";
 int g_errors = 0;
+bool g_program = false;
 
 struct SrcSeg { int vline; const char *file; int local; };
 static std::vector<SrcSeg> g_segs;
@@ -122,13 +127,14 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "-O0")) optimize = false;
     else if (!strcmp(argv[i], "-O2") || !strcmp(argv[i], "-O")) optimize = true;
     else if (!strcmp(argv[i], "--rlimit") && i + 1 < argc) rlimit = (unsigned)strtoul(argv[++i], nullptr, 0);
+    else if (!strcmp(argv[i], "--program")) g_program = true;
     else if (argv[i][0] == '-') {
-      fprintf(stderr, "usage: ucc [-o out.s] [-v] [--dump-tac] [-O0|-O2] [--rlimit n] file.c\n");
+      fprintf(stderr, "usage: ucc [-o out.s] [-v] [--dump-tac] [-O0|-O2] [--rlimit n] [--program] file.c\n");
       return 2;
     } else inName = argv[i];
   }
   if (!inName) {
-    fprintf(stderr, "usage: ucc [-o out.s] [-v] [--dump-tac] [-O0|-O2] [--rlimit n] file.c\n");
+    fprintf(stderr, "usage: ucc [-o out.s] [-v] [--dump-tac] [-O0|-O2] [--rlimit n] [--program] file.c\n");
     return 2;
   }
   g_srcName = inName;
@@ -150,19 +156,60 @@ int main(int argc, char **argv) {
   stopOnErrors();
   for (Function *f : prog->funcs)
     if (!f->isAsm) optimizeSSA(f);
-  checkCallGraph(prog);
+  if (!g_program) checkCallGraph(prog);   // programs may recurse and nest calls freely
   stopOnErrors();
   for (Function *f : prog->funcs) {
     if (f->isAsm) continue;
     legalize(f);
+    hoistLoopInvariants(f);
+    if (g_program) hoistCommonLegal(f);   // shared constants: millicode cannot spill
+    // constants once per block in millicode (no spilling: a constant held
+    // across blocks costs a register everywhere it lives); programs spill,
+    // so they share them across the dominator tree
+    valueNumberLegal(f, g_program);
     f->rebuildEdges();
     computeLoopDepth(f);
   }
   if (dumpTac)
     for (Function *f : prog->funcs)
       if (!f->isAsm) f->print(stderr);
+  if (g_program) {
+    FILE *out = outName ? fopen(outName, "w") : stdout;
+    if (!out) {
+      perror(outName);
+      return 1;
+    }
+    emitProgramMode(prog, out, inName);
+    if (outName) fclose(out);
+    return 0;
+  }
   AllocProblem ap;
-  buildAllocProblem(prog, ap);
+  buildAllocProblem(prog, ap, false);
+  stopOnErrors();
+  // Millicode cannot spill: where hoisting out of loops pushed a function
+  // (with what it calls) over the register budget, put its hoists back.
+  for (;;) {
+    std::vector<Function *> over = overPressure(prog, ap);
+    std::set<Function *, BySeq> undo;
+    std::function<void(Function *)> mark = [&](Function *f) {
+      if (!undo.insert(f).second) return;
+      for (Function *c : f->callees) mark(c);
+    };
+    for (Function *f : over) mark(f);
+    bool any = false;
+    for (Function *f : prog->funcs)
+      if (undo.count(f) && undoHoists(f)) {
+        if (verbose) fprintf(stderr, "ucc: %s: loop hoisting undone (register pressure)\n", f->name.c_str());
+        recomputeDefs(f);
+        any = true;
+      }
+    if (!any) break;
+    ap = AllocProblem();
+    buildAllocProblem(prog, ap, false);
+    stopOnErrors();
+  }
+  ap = AllocProblem();
+  buildAllocProblem(prog, ap);   // now with its diagnostics
   stopOnErrors();
   checkPressure(prog, ap);
   stopOnErrors();

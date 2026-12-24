@@ -1,5 +1,5 @@
 // -*-c++-*-
-/* errors.h: diagnostics (replaces Decaf's ReportError class). */
+/* errors.h: diagnostics. */
 #ifndef UCC_ERRORS_H
 #define UCC_ERRORS_H
 

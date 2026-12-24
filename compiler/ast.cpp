@@ -1,7 +1,7 @@
 /* ast.cpp: semantic analysis and TAC generation for the millicode C subset.
  *
- * As in Decaf, each AST node emits its own TAC; unlike Decaf the TAC goes
- * straight into basic blocks (no labels to split on later). C's integer
+ * Each AST node emits its own TAC, straight into basic blocks (no labels to
+ * split on later). C's integer
  * promotions and the usual arithmetic conversions are applied here, so the
  * TAC only ever sees canonical 32-bit values.
  *
@@ -24,6 +24,8 @@
 #include "errors.h"
 
 int Type::words() const {
+  if (ptr) return 1;
+  if (arr) return std::max(arrLen, 0) * sub->words();   // an array field's elements
   if (isVoid) return 0;
   if (sd) {
     int n = 0;
@@ -34,9 +36,64 @@ int Type::words() const {
 }
 
 std::string Type::str() const {
+  if (ptr) return sub->str() + " *";
+  if (arr) return sub->str() + "[" + (arrLen < 0 ? std::string() : std::to_string(arrLen)) + "]";
   if (isVoid) return "void";
   if (sd) return "struct " + sd->name;
   return std::string(sign ? "s" : "u") + std::to_string(bits);
+}
+
+static int alignUp(int v, int a) { return (v + a - 1) / a * a; }
+
+int alignOf(const Type &t) {
+  if (t.ptr) return 4;
+  if (t.arr) return alignOf(*t.sub);
+  if (t.sd) {
+    int a = 1;
+    for (auto &f : t.sd->fields) a = std::max(a, alignOf(f.second));
+    return a;
+  }
+  if (t.isVoid) return 1;
+  return std::min(t.bits / 8, 4);
+}
+
+int sizeOf(const Type &t) {
+  if (t.ptr) return 4;
+  if (t.arr) return std::max(t.arrLen, 0) * sizeOf(*t.sub);
+  if (t.sd) {
+    int off = 0;
+    for (auto &f : t.sd->fields) off = alignUp(off, alignOf(f.second)) + sizeOf(f.second);
+    return alignUp(off, alignOf(t));
+  }
+  if (t.isVoid) return 1;
+  return t.bits / 8;
+}
+
+static int fieldOffset(const StructDef *sd, int k) {
+  int off = 0;
+  for (int i = 0; i <= k; i++) {
+    off = alignUp(off, alignOf(sd->fields[i].second));
+    if (i < k) off += sizeOf(sd->fields[i].second);
+  }
+  return off;
+}
+
+bool hasArray(const Type &t) {
+  if (t.arr) return true;
+  if (!t.isStruct()) return false;
+  for (auto &f : t.sd->fields)
+    if (hasArray(f.second)) return true;
+  return false;
+}
+
+// Aggregates as values: a struct is its fields; an array (only ever a struct
+// field when it is a value) is its elements.
+static bool isAggregate(const Type &t) { return t.isStruct() || t.isArray(); }
+static int nParts(const Type &t) { return t.isStruct() ? (int)t.sd->fields.size() : std::max(t.arrLen, 0); }
+static const Type &partType(const Type &t, int k) { return t.isStruct() ? t.sd->fields[k].second : *t.sub; }
+static int partOffset(const Type &t, int k) { return t.isStruct() ? fieldOffset(t.sd, k) : k * sizeOf(*t.sub); }
+static std::string partName(const Type &t, int k) {
+  return t.isStruct() ? "." + t.sd->fields[k].first : "[" + std::to_string(k) + "]";
 }
 
 // ---------------------------------------------------------------------------
@@ -50,7 +107,19 @@ struct Sym {
   uint64_t cval = 0;        // constants: the value, extended per its type
   std::vector<Sym> fields;  // struct variables: one per field
   Sym *alias = nullptr;     // reference parameters: the caller's variable
+  // program mode: an object in memory (globals, arrays, address-taken
+  // locals) at the absolute address `addr` or in frame object `fobj`
+  bool mem = false;
+  int32_t addr = 0;
+  int fobj = -1;
 };
+
+// Program-mode features in millicode: report and tell the caller to stop.
+static bool progOnly(int line, const char *what) {
+  if (g_program) return false;
+  error(line, "%s: only available with --program", what);
+  return true;
+}
 
 // One inline expansion in progress.
 struct InlineFrame {
@@ -83,6 +152,8 @@ class CG {
   size_t floor = 1;                 // innermost scope a body may see (below it: only globals)
   LabelMap *labels = nullptr;       // goto labels of the body being generated
   int line = 0;
+  std::map<FnDecl *, std::set<std::string>> addrTaken;   // program mode: locals whose address is taken
+  Reg *sretPtr = nullptr;           // program mode: where a large result goes
 
   Instr *emit(Instr *i) {
     i->line = line;
@@ -191,6 +262,7 @@ static EV constOf(uint64_t v, Type t) {
 // Convert a value to type `to`, keeping it canonical.
 static EV constOf(uint64_t v, Type t);
 static EV zeroOf(Type t);
+static Type declType(CG &cg, Type t, const DeclItem &d);
 static EV convert(CG &cg, EV v, Type to) {
   if (to.isStruct() || v.ty.isStruct()) {   // structs convert only to themselves
     if (!(to == v.ty)) {
@@ -198,6 +270,15 @@ static EV convert(CG &cg, EV v, Type to) {
       return zeroOf(to);
     }
     return v;
+  }
+  if (to.isPtr() || v.ty.isPtr()) {   // program mode: pointers are 32-bit words
+    if (to.isPtr()) {
+      if (v.ty.isPtr()) return EV{v.op, to};
+      needValue(v, cg.line);
+      return EV{convert(cg, v, Type::u32()).op, to};
+    }
+    if (to.isVoid) return v;
+    return convert(cg, EV{v.op, Type::u32()}, to);
   }
   needValue(v, cg.line);
   if (to.isVoid) return v;
@@ -668,8 +749,31 @@ static void br64(CG &cg, Cond c, EV a, EV b, BasicBlock *t, BasicBlock *f) {
   cg.br(unsignedCond(c), a.op, b.op, t, f);
 }
 
+static EV arith(CG &cg, int op, EV a, EV b);
+
+// Program mode: p + i, i + p, p - i (scaled by the pointee's size), p - q.
+static EV ptrArith(CG &cg, int op, EV a, EV b) {
+  if (op == '+' && b.ty.isPtr() && !a.ty.isPtr()) std::swap(a, b);
+  if (!a.ty.isPtr() || (op != '+' && op != '-') || (op == '+' && b.ty.isPtr())) {
+    error(cg.line, "invalid operands to '%c' (%s and %s)", op == 'L' ? '<' : op == 'R' ? '>' : op,
+          a.ty.str().c_str(), b.ty.str().c_str());
+    return a;
+  }
+  int sz = a.ty.target().isVoid ? 1 : sizeOf(a.ty.target());
+  if (b.ty.isPtr()) {   // p - q: elements between them
+    Operand d = W(cg, Op::Sub, a.op, b.op);
+    if (sz > 1) d = arith(cg, '/', EV{d, Type::s32()}, EV{Operand::cst(sz), Type::s32()}).op;
+    return EV{d, Type::s32()};
+  }
+  needValue(b, cg.line);
+  Operand i = convert(cg, b, b.ty.sign ? Type::s32() : Type::u32()).op;
+  Operand scaled = W(cg, Op::Mul, i, Operand::cst(sz));
+  return EV{W(cg, op == '+' ? Op::Add : Op::Sub, a.op, scaled), a.ty};
+}
+
 // Arithmetic shared by BinaryExpr and compound assignment.
 static EV arith(CG &cg, int op, EV a, EV b) {
+  if (a.ty.isPtr() || b.ty.isPtr()) return ptrArith(cg, op, a, b);
   needValue(a, cg.line);
   needValue(b, cg.line);
   Type ct = (op == 'L' || op == 'R') ? promote(a.ty) : common(a.ty, b.ty);
@@ -727,7 +831,7 @@ EV IntLit::gen(CG &cg) {
 
 static EV symValue(Sym *s) {
   if (s->isConst) return constOf(s->cval, s->ty);
-  if (s->ty.isStruct()) {
+  if (isAggregate(s->ty)) {
     EV v{Operand(), s->ty};
     for (Sym &f : s->fields) v.fields.push_back(symValue(&f));
     return v;
@@ -739,7 +843,7 @@ static EV symValue(Sym *s) {
 // The 32-bit words of a value / variable, in order (64-bit: low, high;
 // structs: their fields in declaration order). Calls pass and return these.
 static void evWords(const EV &v, std::vector<Operand> &out) {
-  if (v.ty.isStruct()) {
+  if (isAggregate(v.ty)) {
     for (const EV &f : v.fields) evWords(f, out);
   } else {
     out.push_back(v.op);
@@ -747,7 +851,7 @@ static void evWords(const EV &v, std::vector<Operand> &out) {
   }
 }
 static void symWords(Sym &s, std::vector<Reg *> &out) {
-  if (s.ty.isStruct()) {
+  if (isAggregate(s.ty)) {
     for (Sym &f : s.fields) symWords(f, out);
   } else {
     out.push_back(s.var);
@@ -755,9 +859,9 @@ static void symWords(Sym &s, std::vector<Reg *> &out) {
   }
 }
 static EV evFromWords(Type t, const std::vector<Operand> &w, size_t &k) {
-  if (t.isStruct()) {
+  if (isAggregate(t)) {
     EV v{Operand(), t};
-    for (auto &f : t.sd->fields) v.fields.push_back(evFromWords(f.second, w, k));
+    for (int i = 0; i < nParts(t); i++) v.fields.push_back(evFromWords(partType(t, i), w, k));
     return v;
   }
   EV v{w[k++], t};
@@ -766,9 +870,9 @@ static EV evFromWords(Type t, const std::vector<Operand> &w, size_t &k) {
 }
 // A zero of any type (error recovery).
 static EV zeroOf(Type t) {
-  if (t.isStruct()) {
+  if (isAggregate(t)) {
     EV v{Operand(), t};
-    for (auto &f : t.sd->fields) v.fields.push_back(zeroOf(f.second));
+    for (int i = 0; i < nParts(t); i++) v.fields.push_back(zeroOf(partType(t, i)));
     return v;
   }
   return t.isVoid ? EV{Operand(), t} : constOf(0, t);
@@ -800,12 +904,137 @@ static void assignSym(CG &cg, Sym *s, EV v) {
 static Sym newVar(CG &cg, Type t, const std::string &name) {
   Sym s;
   s.ty = t;
-  if (t.isStruct()) {
-    for (auto &f : t.sd->fields) s.fields.push_back(newVar(cg, f.second, name + "." + f.first));
+  if (isAggregate(t)) {
+    for (int i = 0; i < nParts(t); i++) s.fields.push_back(newVar(cg, partType(t, i), name + partName(t, i)));
     return s;
   }
   s.var = cg.var(name);
   if (t.is64()) s.varHi = cg.var(name + ".hi");
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// program mode: objects in memory
+// ---------------------------------------------------------------------------
+LV Expr::lvalue(CG &cg) {
+  (void)cg;
+  error(line, "expression is not an object (no address)");
+  return LV();
+}
+
+static LV symLV(Sym *s) {
+  LV l;
+  l.ty = s->ty;
+  l.ok = true;
+  if (!s->mem) {
+    l.sym = s;
+  } else if (s->fobj >= 0) {
+    l.fobj = s->fobj;
+  } else {
+    l.off = s->addr;
+  }
+  return l;
+}
+
+static void setAddr(Instr *i, const LV &l, int32_t extra) {
+  int32_t off = l.off + extra;
+  if (l.fobj >= 0) {
+    i->a.push_back(Operand::preg(0));
+    i->fobj = l.fobj;
+    i->disp = off;
+  } else if (l.base.isReg()) {
+    i->a.push_back(l.base);
+    i->disp = off;
+  } else {
+    i->a.push_back(Operand::cst(off));   // absolute (legalize splits it)
+  }
+}
+static Operand loadWord(CG &cg, const LV &l, int32_t extra, int bytes, bool sign) {
+  Instr *i = new Instr(Op::Load);
+  i->dst = cg.temp();
+  i->memBytes = bytes;
+  i->memSigned = sign;
+  setAddr(i, l, extra);
+  cg.emit(i);
+  return Operand::reg(i->dst);
+}
+static void storeWord(CG &cg, const LV &l, int32_t extra, int bytes, Operand v) {
+  Instr *i = new Instr(Op::Store);
+  i->memBytes = bytes;
+  setAddr(i, l, extra);
+  i->a.push_back(v);
+  cg.emit(i);
+}
+
+// The address of an object, as a pointer value (a constant for globals).
+static Operand addrOfLV(CG &cg, const LV &l, int32_t extra = 0) {
+  if (l.fobj >= 0) {
+    Instr *i = new Instr(Op::FrameAddr);
+    i->dst = cg.temp();
+    i->fobj = l.fobj;
+    i->disp = l.off + extra;
+    cg.emit(i);
+    return Operand::reg(i->dst);
+  }
+  if (l.base.isReg()) return W(cg, Op::Add, l.base, Operand::cst(l.off + extra));
+  return Operand::cst(l.off + extra);
+}
+
+// `part`: t is a field of a struct being loaded or stored whole, so an
+// array is its elements (elsewhere an array decays to a pointer, and cannot
+// be assigned).
+static EV loadTyped(CG &cg, const LV &l, const Type &t, int32_t extra, bool part = false) {
+  if (t.isArray() && !part) return EV{addrOfLV(cg, l, extra), Type::ptrTo(t.target())};   // arrays decay
+  if (isAggregate(t)) {
+    EV v{Operand(), t};
+    for (int k = 0; k < nParts(t); k++) v.fields.push_back(loadTyped(cg, l, partType(t, k), extra + partOffset(t, k), true));
+    return v;
+  }
+  if (t.isVoid) {
+    error(cg.line, "dereferencing a void pointer");
+    return EV{Operand::cst(0), Type::s32()};
+  }
+  if (t.is64()) {   // big-endian: the high word first
+    Operand hi = loadWord(cg, l, extra, 4, false);
+    return EV{loadWord(cg, l, extra + 4, 4, false), t, hi};
+  }
+  int bytes = t.isPtr() ? 4 : t.bits / 8;
+  return EV{loadWord(cg, l, extra, bytes, t.isInt() && t.sign && bytes < 4), t};
+}
+static void storeTyped(CG &cg, const LV &l, const Type &t, int32_t extra, const EV &v, bool part = false) {
+  if (t.isArray() && !part) {
+    error(cg.line, "assignment to an array");
+    return;
+  }
+  if (isAggregate(t)) {
+    if ((int)v.fields.size() != nParts(t)) return;   // a type error, already reported
+    for (int k = 0; k < nParts(t); k++) storeTyped(cg, l, partType(t, k), extra + partOffset(t, k), v.fields[k], true);
+    return;
+  }
+  if (t.is64()) {
+    storeWord(cg, l, extra, 4, v.hi);
+    storeWord(cg, l, extra + 4, 4, v.op);
+    return;
+  }
+  storeWord(cg, l, extra, t.isPtr() ? 4 : t.bits / 8, v.op);
+}
+
+static EV loadLV(CG &cg, const LV &l) {
+  if (l.sym) return symValue(l.sym);
+  return loadTyped(cg, l, l.ty, 0);
+}
+static void storeLV(CG &cg, const LV &l, const EV &v) {
+  if (l.sym) assignSym(cg, l.sym, v);
+  else storeTyped(cg, l, l.ty, 0, v);
+}
+
+// A new object of type t in the frame (program mode), word-aligned and
+// sized so that it can be cleared a word at a time.
+static Sym frameSym(CG &cg, const Type &t) {
+  Sym s;
+  s.ty = t;
+  s.mem = true;
+  s.fobj = cg.fn->addFrameObj(Function::FrameObj::Local, alignUp(std::max(sizeOf(t), 1), 4), std::max(alignOf(t), 4));
   return s;
 }
 
@@ -816,7 +1045,21 @@ EV VarRef::gen(CG &cg) {
     error(line, "undeclared identifier '%s'", name.c_str());
     return EV{Operand::cst(0), Type::s32()};
   }
+  if (s->mem) return loadLV(cg, symLV(s));
   return symValue(s);
+}
+
+LV VarRef::lvalue(CG &cg) {
+  Sym *s = cg.lookup(name);
+  if (!s) {
+    error(line, "undeclared identifier '%s'", name.c_str());
+    return LV();
+  }
+  if (s->isConst) {
+    error(line, "'%s' is a constant: it has no address and cannot be assigned", name.c_str());
+    return LV();
+  }
+  return symLV(s);
 }
 
 Sym *VarRef::lvalueSym(CG &cg) {
@@ -837,11 +1080,32 @@ static int fieldIndex(const Type &t, const std::string &f, int line) {
   return k;
 }
 
+LV MemberExpr::lvalue(CG &cg) {
+  LV b = base->lvalue(cg);
+  cg.line = line;
+  if (!b.ok) return b;
+  int k = fieldIndex(b.ty, field, line);
+  if (k < 0) return LV();
+  if (b.sym) return symLV(&b.sym->fields[k]);
+  b.off += fieldOffset(b.ty.sd, k);
+  b.ty = b.ty.sd->fields[k].second;
+  return b;
+}
+
 EV MemberExpr::gen(CG &cg) {
+  if (g_program && base->isLvalue()) {   // only the field is read
+    LV l = lvalue(cg);
+    return l.ok ? loadLV(cg, l) : EV{Operand::cst(0), Type::s32()};
+  }
   EV b = base->gen(cg);
   cg.line = line;
   int k = fieldIndex(b.ty, field, line);
   if (k < 0) return EV{Operand::cst(0), Type::s32()};
+  if (b.ty.sd->fields[k].second.isArray()) {   // f().a: the array decays, so the struct needs an address
+    Sym m = frameSym(cg, b.ty);
+    storeTyped(cg, symLV(&m), b.ty, 0, b);
+    return EV{addrOfLV(cg, symLV(&m), fieldOffset(b.ty.sd, k)), Type::ptrTo(b.ty.sd->fields[k].second.target())};
+  }
   return b.fields[k];
 }
 
@@ -850,6 +1114,113 @@ Sym *MemberExpr::lvalueSym(CG &cg) {
   if (!b) return nullptr;
   int k = fieldIndex(b->ty, field, line);
   return k < 0 ? nullptr : &b->fields[k];
+}
+
+LV DerefExpr::lvalue(CG &cg) {
+  if (progOnly(line, "pointers")) return LV();
+  EV v = e->gen(cg);
+  cg.line = line;
+  LV l;
+  if (!v.ty.isPtr()) {
+    error(line, "'*' applied to %s, not a pointer", v.ty.str().c_str());
+    return l;
+  }
+  l.ty = v.ty.target();
+  l.ok = true;
+  if (v.op.isImm()) l.off = v.op.imm;   // a constant address
+  else l.base = v.op;
+  return l;
+}
+
+EV DerefExpr::gen(CG &cg) {
+  LV l = lvalue(cg);
+  return l.ok ? loadLV(cg, l) : EV{Operand::cst(0), Type::s32()};
+}
+
+EV AddrOfExpr::gen(CG &cg) {
+  if (progOnly(line, "pointers")) return EV{Operand::cst(0), Type::u32()};
+  if (auto *d = dynamic_cast<DerefExpr *>(e)) {   // &*p is p
+    EV v = d->e->gen(cg);
+    if (!v.ty.isPtr()) error(line, "'*' applied to %s, not a pointer", v.ty.str().c_str());
+    return v;
+  }
+  if (!e->isLvalue()) {
+    error(line, "'&' needs an object");
+    return EV{Operand::cst(0), Type::ptrTo(Type::s32())};
+  }
+  LV l = e->lvalue(cg);
+  cg.line = line;
+  if (!l.ok) return EV{Operand::cst(0), Type::ptrTo(Type::s32())};
+  if (l.sym) fatal(line, "internal: address of a register variable");
+  return EV{addrOfLV(cg, l), Type::ptrTo(l.ty)};
+}
+
+LV IndexExpr::lvalue(CG &cg) {
+  if (progOnly(line, "arrays")) return LV();
+  EV p = a->gen(cg);
+  EV k = i->gen(cg);
+  cg.line = line;
+  EV q = arith(cg, '+', p, k);
+  LV l;
+  if (!q.ty.isPtr()) {
+    error(line, "subscript of %s, not an array or pointer", p.ty.str().c_str());
+    return l;
+  }
+  l.ty = q.ty.target();
+  l.ok = true;
+  if (q.op.isImm()) l.off = q.op.imm;
+  else l.base = q.op;
+  return l;
+}
+
+EV IndexExpr::gen(CG &cg) {
+  LV l = lvalue(cg);
+  return l.ok ? loadLV(cg, l) : EV{Operand::cst(0), Type::s32()};
+}
+
+EV CommaExpr::gen(CG &cg) {
+  progOnly(line, "the comma operator");
+  l->gen(cg);
+  return r->gen(cg);
+}
+
+// The operand's type comes from generating it into a block nothing reaches
+// (pruned later), so it has no effect; an object's own type is used so that
+// arrays do not decay.
+EV SizeofExpr::gen(CG &cg) {
+  cg.line = line;
+  if (progOnly(line, "sizeof")) return EV{Operand::cst(0), Type::u32()};
+  Type ty;
+  if (!e && dims.empty()) {
+    ty = t;
+  } else if (!e) {
+    DeclItem d{"sizeof operand", nullptr, line};
+    d.dims = dims;
+    ty = declType(cg, t, d);
+  } else if (auto *v = dynamic_cast<VarRef *>(e)) {
+    Sym *sym = cg.lookup(v->name);
+    if (!sym) error(line, "undeclared identifier '%s'", v->name.c_str());
+    ty = sym ? sym->ty : Type::s32();
+  } else {
+    if (!cg.fn) {
+      error(line, "sizeof an expression outside a function");
+      return EV{Operand::cst(0), Type::u32()};
+    }
+    BasicBlock *save = cg.cur;
+    BasicBlock *scratch = cg.block("sizeof");
+    cg.cur = scratch;
+    if (e->isLvalue()) {
+      LV l = e->lvalue(cg);
+      ty = l.ok ? l.ty : Type::s32();
+    } else {
+      ty = e->gen(cg).ty;
+    }
+    cg.jmp(scratch);
+    cg.cur = save;
+  }
+  cg.line = line;
+  if (ty.isVoid) error(line, "sizeof void");
+  return EV{Operand::cst((int32_t)sizeOf(ty)), Type::u32()};
 }
 
 EV UnaryExprNode::gen(CG &cg) {
@@ -881,10 +1252,18 @@ EV BinaryExpr::gen(CG &cg) {
   return arith(cg, op, a, b);
 }
 
+// Pointer comparisons compare the addresses as unsigned words.
+static void ptrCompare(EV &a, EV &b) {
+  if (!a.ty.isPtr() && !b.ty.isPtr()) return;
+  a.ty = Type::u32();
+  b.ty = Type::u32();
+}
+
 EV CompareExpr::gen(CG &cg) {
   EV a = l->gen(cg);
   EV b = r->gen(cg);
   cg.line = line;
+  ptrCompare(a, b);
   needValue(a, line);
   needValue(b, line);
   Type ct = common(a.ty, b.ty);
@@ -924,6 +1303,7 @@ void CompareExpr::genCond(CG &cg, BasicBlock *t, BasicBlock *f) {
   EV a = l->gen(cg);
   EV b = r->gen(cg);
   cg.line = line;
+  ptrCompare(a, b);
   needValue(a, line);
   needValue(b, line);
   Type ct = common(a.ty, b.ty);
@@ -990,6 +1370,8 @@ EV CondExprNode::gen(CG &cg) {
   Type ct;
   if (av.ty.isStruct() || bv.ty.isStruct()) {   // both must be the same struct
     ct = av.ty.isStruct() ? av.ty : bv.ty;
+  } else if (av.ty.isPtr() || bv.ty.isPtr()) {
+    ct = av.ty.isPtr() ? av.ty : bv.ty;
   } else {
     needValue(av, line);
     needValue(bv, line);
@@ -1006,7 +1388,7 @@ EV CondExprNode::gen(CG &cg) {
   return symValue(&v);
 }
 
-static Sym *lvalue(CG &cg, Expr *e, int line) {
+static Sym *lvalueVar(CG &cg, Expr *e, int line) {
   if (!dynamic_cast<VarRef *>(e) && !dynamic_cast<MemberExpr *>(e)) {
     error(line, "assignment to something that is not a variable");
     return nullptr;
@@ -1016,7 +1398,21 @@ static Sym *lvalue(CG &cg, Expr *e, int line) {
 
 EV AssignExpr::gen(CG &cg) {
   cg.line = line;
-  Sym *s = lvalue(cg, lhs, line);
+  if (g_program) {
+    if (!lhs->isLvalue()) {
+      error(line, "assignment to something that is not an object");
+      return rhs->gen(cg);
+    }
+    LV l = lhs->lvalue(cg);
+    EV v = rhs->gen(cg);
+    cg.line = line;
+    if (!l.ok) return v;
+    if (op) v = arith(cg, op, loadLV(cg, l), v);
+    EV o = convert(cg, v, l.ty);
+    storeLV(cg, l, o);
+    return o;
+  }
+  Sym *s = lvalueVar(cg, lhs, line);
   EV v = rhs->gen(cg);
   cg.line = line;
   if (!s) return v;
@@ -1028,7 +1424,34 @@ EV AssignExpr::gen(CG &cg) {
 
 EV IncDecExpr::gen(CG &cg) {
   cg.line = line;
-  Sym *s = lvalue(cg, e, line);
+  if (g_program && !(dynamic_cast<VarRef *>(e) || dynamic_cast<MemberExpr *>(e)) && e->isLvalue()) {
+    LV l = e->lvalue(cg);   // *p, a[i]: memory, so the old value is a load
+    cg.line = line;
+    if (!l.ok || !l.ty.isScalar()) {
+      if (l.ok) error(line, "++/-- on %s", l.ty.str().c_str());
+      return EV{Operand::cst(0), Type::s32()};
+    }
+    EV old = loadLV(cg, l);
+    EV n = convert(cg, arith(cg, op, old, EV{Operand::cst(1), Type::s32()}), l.ty);
+    storeLV(cg, l, n);
+    return prefix ? n : old;
+  }
+  if (g_program) {
+    LV l = e->lvalue(cg);
+    cg.line = line;
+    if (!l.ok) return EV{Operand::cst(0), Type::s32()};
+    if (!l.sym) {
+      if (!l.ty.isScalar()) {
+        error(line, "++/-- on %s", l.ty.str().c_str());
+        return EV{Operand::cst(0), Type::s32()};
+      }
+      EV old = loadLV(cg, l);
+      EV n = convert(cg, arith(cg, op, old, EV{Operand::cst(1), Type::s32()}), l.ty);
+      storeLV(cg, l, n);
+      return prefix ? n : old;
+    }
+  }
+  Sym *s = lvalueVar(cg, e, line);
   if (!s) return EV{Operand::cst(0), Type::s32()};
   if (s->ty.isStruct()) {
     error(line, "++/-- on a struct");
@@ -1052,6 +1475,7 @@ EV IncDecExpr::gen(CG &cg) {
 }
 
 EV CastExpr::gen(CG &cg) {
+  if (t.isPtr() && progOnly(line, "pointers")) return EV{Operand::cst(0), Type::u32()};
   EV v = e->gen(cg);
   cg.line = line;
   EV r = convert(cg, v, t);
@@ -1089,6 +1513,10 @@ EV CallExpr::gen(CG &cg) {
   }
   FnDecl *callee = it->second;
   if (callee->entry) error(line, "entry function '%s' cannot be called", name.c_str());
+  if (callee->proto) {
+    error(line, "'%s' is declared but never defined", name.c_str());
+    return zeroOf(callee->ret);
+  }
   if (callee->params.size() != args.size()) {
     error(line, "'%s' takes %zu arguments, %zu given", name.c_str(), callee->params.size(), args.size());
     return zeroOf(callee->ret);
@@ -1099,6 +1527,11 @@ EV CallExpr::gen(CG &cg) {
   }
   if (callee->isInline) return genInline(cg, callee);
   std::vector<Operand> ops;   // every argument's words: 64-bit low first, structs field by field
+  Sym sres;
+  if (callee->sret) {   // the result is written to a frame object whose address goes first
+    sres = frameSym(cg, callee->ret);
+    ops.push_back(addrOfLV(cg, symLV(&sres)));
+  }
   for (size_t i = 0; i < args.size(); i++) {
     EV v = args[i]->gen(cg);
     cg.line = line;
@@ -1127,10 +1560,11 @@ EV CallExpr::gen(CG &cg) {
   Instr *c = new Instr(Op::Call);
   c->callee = callee->fn;
   c->a = ops;
-  int rw = callee->ret.words();
+  int rw = callee->sret ? 0 : callee->ret.words();
   if (rw) c->dst = cg.temp();
   cg.emit(c);
   cg.fn->callees.insert(callee->fn);
+  if (callee->sret) return loadLV(cg, symLV(&sres));
   if (!rw) return EV{Operand(), Type::voidType()};
   std::vector<Operand> res = {Operand::reg(c->dst)};
   if (rw == 2) {
@@ -1159,7 +1593,7 @@ EV CallExpr::genInline(CG &cg, FnDecl *callee) {
   for (size_t i = 0; i < args.size(); i++) {
     const Param &p = callee->params[i];
     if (p.ref) {
-      refs[i] = lvalue(cg, args[i], line);
+      refs[i] = lvalueVar(cg, args[i], line);
       if (refs[i] && !(refs[i]->ty == p.t))
         error(line, "argument %zu of '%s' is a reference to %s, but %s was passed", i + 1, name.c_str(),
               p.t.str().c_str(), refs[i]->ty.str().c_str());
@@ -1226,7 +1660,24 @@ EV CallExpr::genInline(CG &cg, FnDecl *callee) {
   return symValue(&fr.ret);
 }
 
+// Program mode keeps to the uisa base operations: no guest state, flags,
+// memory spaces or millicode control.
+static bool programIntrinsic(const IntrinsicDesc *d) {
+  if (d->side_effects || d->noreturn || d->flags || d->tied >= 0) return false;
+  if (strpbrk(d->args, "mt")) return false;
+  std::string m(d->asmfmt, strcspn(d->asmfmt, " "));
+  if (m.find('.') != std::string::npos) return false;   // guest-sized and memory ops
+  static const char *excluded[] = {"rdg", "rdccr", "csrr", "irqack", "s", "sel"};
+  for (const char *x : excluded)
+    if (m == x) return false;
+  return true;
+}
+
 EV CallExpr::genIntrinsic(CG &cg, const IntrinsicDesc *d) {
+  if (g_program && !programIntrinsic(d)) {
+    error(line, "%s is not available in program mode (only uisa base operations are)", d->name);
+    return EV{Operand::cst(0), Type::u32()};
+  }
   size_t n = strlen(d->args);
   if (args.size() != n) {
     error(line, "%s takes %zu arguments, %zu given", d->name, n, args.size());
@@ -1294,9 +1745,113 @@ void Block::gen(CG &cg) {
   cg.scopes.pop_back();
 }
 
+// The declared type: the pointers and array dimensions of the declarator
+// applied to the base type; `[]` takes its length from the initializer.
+static Type declType(CG &cg, Type t, const DeclItem &d) {
+  if (d.ptrs) progOnly(d.line, "pointers");
+  if (!d.dims.empty()) progOnly(d.line, "arrays");
+  if (d.list) progOnly(d.line, "braced initializers");
+  for (int k = 0; k < d.ptrs; k++) t = Type::ptrTo(t);
+  for (int k = (int)d.dims.size() - 1; k >= 0; k--) {
+    int n = -1;
+    if (d.dims[k]) {
+      EV v = d.dims[k]->gen(cg);
+      if (!v.isConst() || (int64_t)cvalOf(v) <= 0 || cvalOf(v) > 0x1000000)
+        error(d.line, "array dimension of '%s' must be a positive constant", d.name);
+      else n = (int)cvalOf(v);
+    } else if (k != 0 || !d.list) {
+      error(d.line, "array '%s' needs a dimension", d.name);
+    } else {
+      n = (int)d.list->items.size();
+    }
+    if (t.isVoid) error(d.line, "array of void");
+    t = Type::arrayOf(t, std::max(n, 1));
+  }
+  if (t.isVoid) error(d.line, "variable '%s' declared void", d.name);
+  return t;
+}
+
+// Write a constant of type t into the data section at byte offset off.
+static void putData(std::vector<uint8_t> &data, size_t off, const Type &t, const EV &v, int line) {
+  if (!v.isConst()) {
+    error(line, "initializer of a global is not a constant expression");
+    return;
+  }
+  uint64_t x = cvalOf(v);
+  int n = t.isPtr() ? 4 : t.bits / 8;
+  for (int k = 0; k < n; k++) data[off + k] = (uint8_t)(x >> (8 * (n - 1 - k)));
+}
+
+// Initialize an object (or part of one, at `extra` bytes): with stores, or
+// in the data section when `data` is given (constants only).
+static void initObject(CG &cg, const LV &l, const Type &t, int32_t extra, Expr *e, InitList *list,
+                       std::vector<uint8_t> *data, int line) {
+  if (list) {
+    if (t.isArray()) {
+      if ((int)list->items.size() > t.arrLen) error(line, "too many initializers for %s", t.str().c_str());
+      int sz = sizeOf(t.target());
+      for (size_t k = 0; k < list->items.size() && (int)k < t.arrLen; k++)
+        initObject(cg, l, t.target(), extra + (int32_t)k * sz, list->items[k].first, list->items[k].second, data, line);
+    } else if (t.isStruct()) {
+      if (list->items.size() > t.sd->fields.size()) error(line, "too many initializers for %s", t.str().c_str());
+      for (size_t k = 0; k < list->items.size() && k < t.sd->fields.size(); k++)
+        initObject(cg, l, t.sd->fields[k].second, extra + fieldOffset(t.sd, (int)k), list->items[k].first,
+                   list->items[k].second, data, line);
+    } else if (list->items.size() == 1) {
+      initObject(cg, l, t, extra, list->items[0].first, list->items[0].second, data, line);
+    } else {
+      error(line, "braced initializer for %s", t.str().c_str());
+    }
+    return;
+  }
+  if (t.isArray() || (data && t.isStruct())) {
+    error(line, "%s needs a braced initializer", t.str().c_str());
+    return;
+  }
+  EV v = e->gen(cg);
+  cg.line = line;
+  v = convert(cg, v, t);
+  if (data) {
+    size_t off = (size_t)(l.off - (int32_t)PROG_DATA_BASE + extra);
+    if (t.is64()) {
+      putData(*data, off, Type::u32(), EV{v.hi, Type::u32()}, line);
+      putData(*data, off + 4, Type::u32(), EV{v.op, Type::u32()}, line);
+    } else {
+      putData(*data, off, t, v, line);
+    }
+  } else {
+    storeTyped(cg, l, t, extra, v);
+  }
+}
+
 void DeclStmt::gen(CG &cg) {
+  if (g_program) {
+    for (auto &it : items) {
+      cg.line = it.line;
+      Type ty = declType(cg, t, it);
+      bool mem = hasArray(ty) || it.list || cg.addrTaken[cg.fd].count(it.name);
+      Sym s;
+      if (mem) {
+        s = frameSym(cg, ty);
+        LV l = symLV(&s);
+        if (it.list)   // the elements not named are zero
+          for (int w = 0; w < sizeOf(ty); w += 4) storeWord(cg, l, w, 4, Operand::cst(0));
+        if (it.init || it.list) initObject(cg, l, ty, 0, it.init, it.list, nullptr, it.line);
+      } else {
+        s = newVar(cg, ty, it.name);
+        if (it.init) {
+          EV v = it.init->gen(cg);
+          cg.line = it.line;
+          assignSym(cg, &s, convert(cg, v, ty));
+        }
+      }
+      cg.declare(it.name, s, it.line);
+    }
+    return;
+  }
   for (auto &it : items) {
     cg.line = it.line;
+    if (it.ptrs || !it.dims.empty() || it.list) declType(cg, t, it);   // reports them
     Sym s;
     s.ty = t;
     if (isConst) {
@@ -1540,7 +2095,15 @@ void ReturnStmt::gen(CG &cg) {
     return;
   }
   Instr *r = new Instr(Op::Ret);
-  if (!fd->ret.isVoid) evWords(rv, r->a);
+  if (fd->sret) {
+    LV l;
+    l.ty = fd->ret;
+    l.ok = true;
+    l.base = Operand::reg(cg.sretPtr);
+    storeLV(cg, l, rv);
+  } else if (!fd->ret.isVoid) {
+    evWords(rv, r->a);
+  }
   cg.emit(r);
   cg.endWithDeadBlock();
 }
@@ -1685,19 +2248,120 @@ static void declareAsm(FnDecl *fd) {
     if (written.insert(r).second) f->clobberRegs.push_back(fixed(r, "clobber"));
 }
 
+// Program mode: the local variables (and parameters) of a body whose
+// address is taken (`&x`, `&x.f`); they live in the frame, not in registers.
+static void addrTakenE(Expr *e, std::set<std::string> &out);
+static void addrTakenS(Stmt *s, std::set<std::string> &out) {
+  if (!s) return;
+  if (auto *b = dynamic_cast<Block *>(s)) {
+    for (Stmt *x : b->stmts) addrTakenS(x, out);
+  } else if (auto *d = dynamic_cast<DeclStmt *>(s)) {
+    for (auto &it : d->items) {
+      addrTakenE(it.init, out);
+      std::vector<InitList *> todo{it.list};
+      while (!todo.empty()) {
+        InitList *l = todo.back();
+        todo.pop_back();
+        if (!l) continue;
+        for (auto &x : l->items) {
+          addrTakenE(x.first, out);
+          todo.push_back(x.second);
+        }
+      }
+    }
+  } else if (auto *x = dynamic_cast<ExprStmt *>(s)) {
+    addrTakenE(x->e, out);
+  } else if (auto *x = dynamic_cast<IfStmt *>(s)) {
+    addrTakenE(x->c, out);
+    addrTakenS(x->t, out);
+    addrTakenS(x->e, out);
+  } else if (auto *x = dynamic_cast<WhileStmt *>(s)) {
+    addrTakenE(x->c, out);
+    addrTakenS(x->body, out);
+  } else if (auto *x = dynamic_cast<DoWhileStmt *>(s)) {
+    addrTakenS(x->body, out);
+    addrTakenE(x->c, out);
+  } else if (auto *x = dynamic_cast<ForStmt *>(s)) {
+    addrTakenS(x->init, out);
+    addrTakenE(x->c, out);
+    addrTakenE(x->step, out);
+    addrTakenS(x->body, out);
+  } else if (auto *x = dynamic_cast<SwitchStmt *>(s)) {
+    addrTakenE(x->e, out);
+    addrTakenS(x->body, out);
+  } else if (auto *x = dynamic_cast<ReturnStmt *>(s)) {
+    addrTakenE(x->e, out);
+  } else if (auto *x = dynamic_cast<LabelStmt *>(s)) {
+    addrTakenS(x->s, out);
+  }
+}
+static void addrTakenE(Expr *e, std::set<std::string> &out) {
+  if (!e) return;
+  if (auto *x = dynamic_cast<AddrOfExpr *>(e)) {
+    Expr *r = x->e;
+    while (auto *m = dynamic_cast<MemberExpr *>(r)) r = m->base;
+    if (auto *v = dynamic_cast<VarRef *>(r)) out.insert(v->name);
+    addrTakenE(x->e, out);
+  } else if (auto *x = dynamic_cast<MemberExpr *>(e)) {
+    addrTakenE(x->base, out);
+  } else if (auto *x = dynamic_cast<UnaryExprNode *>(e)) {
+    addrTakenE(x->e, out);
+  } else if (auto *x = dynamic_cast<BinaryExpr *>(e)) {
+    addrTakenE(x->l, out);
+    addrTakenE(x->r, out);
+  } else if (auto *x = dynamic_cast<CompareExpr *>(e)) {
+    addrTakenE(x->l, out);
+    addrTakenE(x->r, out);
+  } else if (auto *x = dynamic_cast<LogicalExpr *>(e)) {
+    addrTakenE(x->l, out);
+    addrTakenE(x->r, out);
+  } else if (auto *x = dynamic_cast<CondExprNode *>(e)) {
+    addrTakenE(x->c, out);
+    addrTakenE(x->a, out);
+    addrTakenE(x->b, out);
+  } else if (auto *x = dynamic_cast<AssignExpr *>(e)) {
+    addrTakenE(x->lhs, out);
+    addrTakenE(x->rhs, out);
+  } else if (auto *x = dynamic_cast<IncDecExpr *>(e)) {
+    addrTakenE(x->e, out);
+  } else if (auto *x = dynamic_cast<CastExpr *>(e)) {
+    addrTakenE(x->e, out);
+  } else if (auto *x = dynamic_cast<CallExpr *>(e)) {
+    for (Expr *a : x->args) addrTakenE(a, out);
+  } else if (auto *x = dynamic_cast<DerefExpr *>(e)) {
+    addrTakenE(x->e, out);
+  } else if (auto *x = dynamic_cast<IndexExpr *>(e)) {
+    addrTakenE(x->a, out);
+    addrTakenE(x->i, out);
+  } else if (auto *x = dynamic_cast<CommaExpr *>(e)) {
+    addrTakenE(x->l, out);
+    addrTakenE(x->r, out);
+  }
+}
+
 Program *generateTAC(TransUnit *tu) {
   CG cg;
   cg.prog = new Program();
   cg.scopes.emplace_back();
-  for (const auto &c : specConsts()) {
+  for (const auto &c : g_program ? std::vector<NamedConst>() : specConsts()) {
     Sym s;
     s.ty = Type::s32();
     s.isConst = true;
     s.cval = (uint64_t)(int64_t)c.value;
     cg.scopes.back()[c.name] = s;
   }
+  // program mode: `const` declarators with pointers, dimensions or braces are
+  // read-only data, i.e. ordinary globals
+  std::vector<GlobalDecl *> globals;
+  for (ConstDecl *c : tu->consts)
+    if (g_program && (c->item.ptrs || !c->item.dims.empty() || c->item.list)) {
+      globals.push_back(new GlobalDecl(c->t, {c->item}));
+      c->item.name = nullptr;
+    }
   for (ConstDecl *c : tu->consts) {
+    if (!c->item.name) continue;
     cg.line = c->line;
+    if (c->item.ptrs || !c->item.dims.empty() || c->item.list) declType(cg, c->t, c->item);   // reports them
     EV v = c->item.init ? c->item.init->gen(cg) : constOf(0, c->t);
     if (!v.isConst()) error(c->item.line, "initializer of constant '%s' is not a constant expression", c->item.name);
     Sym s;
@@ -1706,37 +2370,93 @@ Program *generateTAC(TransUnit *tu) {
     s.cval = v.isConst() ? cvalOf(constOf(cvalOf(v), c->t)) : 0;
     cg.declare(c->item.name, s, c->item.line);
   }
+  // program mode: global variables, laid out in the data section in order
+  globals.insert(globals.end(), tu->globals.begin(), tu->globals.end());
+  for (GlobalDecl *g : globals) {
+    if (!g_program) {
+      error(g->line, "global variables are only available with --program (millicode globals must be const)");
+      continue;
+    }
+    for (auto &it : g->items) {
+      cg.line = it.line;
+      Type ty = declType(cg, g->t, it);
+      std::vector<uint8_t> &data = cg.prog->data;
+      size_t off = alignUp((int)data.size(), alignOf(ty));
+      data.resize(off + sizeOf(ty), 0);
+      Sym s;
+      s.ty = ty;
+      s.mem = true;
+      s.addr = (int32_t)(PROG_DATA_BASE + off);
+      cg.declare(it.name, s, it.line);
+      if (it.init || it.list) initObject(cg, symLV(cg.lookup(it.name)), ty, 0, it.init, it.list, &data, it.line);
+    }
+  }
+  // prototypes (program mode) stand in for functions defined nowhere
+  for (FnDecl *fd : tu->fns)
+    if (fd->proto) progOnly(fd->line, "function declarations without a body");
   for (FnDecl *fd : tu->fns) {
+    if (fd->proto) continue;
     if (fd->name.compare(0, 2, "__") == 0) error(fd->line, "names starting with __ are reserved for intrinsics");
     if (cg.fns.count(fd->name)) error(fd->line, "function '%s' defined twice", fd->name.c_str());
+    if (fd->entry && g_program) error(fd->line, "entry functions are millicode; a program starts at main");
+    if (!g_program) {
+      bool ptr = fd->ret.isPtr();
+      for (auto &p : fd->params) ptr |= p.t.isPtr();
+      if (ptr) progOnly(fd->line, "pointers");
+    }
+    if (fd->asmSpec && g_program) error(fd->line, "asm contracts are millicode only");
     if (fd->entry && (!fd->ret.isVoid || !fd->params.empty()))
       error(fd->line, "entry function '%s' must be declared `entry void %s(void)`", fd->name.c_str(), fd->name.c_str());
     cg.fns[fd->name] = fd;
     if (fd->isInline) continue;   // expanded where it is called; no code of its own
     for (auto &p : fd->params)
       if (p.ref) error(fd->line, "reference parameter '%s': only inline functions take references", p.name);
-    if (fd->ret.words() > 2)
+    if (fd->ret.words() > 2 && g_program)
+      fd->sret = true;
+    else if (fd->ret.words() > 2)
       error(fd->line, "'%s' returns %s (%d words); only inline functions return more than two words",
             fd->name.c_str(), fd->ret.str().c_str(), fd->ret.words());
     fd->fn = new Function(fd->name);
     fd->fn->isEntry = fd->entry;
-    fd->fn->returnsValue = !fd->ret.isVoid;
-    fd->fn->retWords = fd->ret.words();
+    fd->fn->returnsValue = !fd->ret.isVoid && !fd->sret;
+    fd->fn->retWords = fd->sret ? 0 : fd->ret.words();
     fd->fn->line = fd->line;
     if (fd->asmSpec) declareAsm(fd);
     cg.prog->funcs.push_back(fd->fn);
   }
+  for (FnDecl *fd : tu->fns)
+    if (fd->proto && !cg.fns.count(fd->name)) cg.fns[fd->name] = fd;
+  if (g_program) {
+    auto m = cg.fns.find("main");
+    if (m == cg.fns.end() || m->second->proto || m->second->isInline)
+      error(0, "a program needs a main function");
+    else if (m->second->ret.isVoid || !m->second->ret.isInt() || m->second->ret.is64())
+      error(m->second->line, "main must return int (its result is the program's result)");
+    for (FnDecl *fd : tu->fns)
+      if (fd->body) addrTakenS(fd->body, cg.addrTaken[fd]);
+  }
   for (FnDecl *fd : tu->fns) {
-    if (fd->isInline || fd->asmSpec) continue;
+    if (fd->isInline || fd->asmSpec || fd->proto) continue;
     cg.fd = fd;
     cg.rootFd = fd;
     cg.fn = fd->fn;
     cg.cur = cg.fn->newBlock("entry");
     cg.scopes.emplace_back();
     cg.floor = 1;
+    cg.sretPtr = nullptr;
+    if (fd->sret) {   // the hidden first parameter
+      cg.sretPtr = cg.var("sret");
+      cg.fn->paramVars.push_back(cg.sretPtr);
+    }
     for (auto &p : fd->params) {
       Sym s = newVar(cg, p.t, p.name);
       symWords(s, cg.fn->paramVars);
+      if (g_program && (cg.addrTaken[fd].count(p.name) || hasArray(p.t))) {   // needs an address: copy it to the frame
+        Sym m = frameSym(cg, p.t);
+        cg.line = fd->line;
+        storeLV(cg, symLV(&m), symValue(&s));
+        s = m;
+      }
       cg.declare(p.name, s, fd->line);
     }
     LabelMap labels;

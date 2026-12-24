@@ -1,11 +1,10 @@
 // -*-c++-*-
 /* ast.h: the abstract syntax tree of the millicode C subset.
  *
- * Forked from Decaf's ast*.h. The node hierarchy (Node / Expr / Stmt /
- * declarations) and the "each node emits its own TAC" structure are Decaf's;
- * the Java object model is gone. Semantic checks happen during TAC
- * generation (ast.cpp), which also applies C's integer promotions and
- * conversions so that the TAC is plain 32-bit arithmetic. 64-bit values are
+ * The node hierarchy is Node / Expr / Stmt / declarations, and each node
+ * emits its own TAC. Semantic checks happen during TAC generation (ast.cpp),
+ * which also applies C's integer promotions and conversions so that the TAC
+ * is plain 32-bit arithmetic. 64-bit values are
  * pairs of 32-bit words from here on: the back end never sees them.
  */
 #ifndef UCC_AST_H
@@ -13,6 +12,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -27,21 +27,56 @@ struct Type {
   bool sign = true;
   bool isVoid = false;
   StructDef *sd = nullptr;    // struct types: the definition
+  // program mode: pointers (to *sub) and arrays (arrLen elements of *sub;
+  // arrLen -1 for `[]` until an initializer sizes it)
+  bool ptr = false, arr = false;
+  int arrLen = 0;
+  // the C keywords this type was spelled with (for `unsigned long`, ...):
+  // 1 unsigned, 2 signed, 4 int, 8 short, 16 long, 32 long long, 64 char
+  int kw = 0;
+  std::shared_ptr<Type> sub;
   Type() {}
   Type(int bits, bool sign) : bits(bits), sign(sign) {}
   static Type voidType() { Type t; t.isVoid = true; return t; }
   static Type s32() { return Type(32, true); }
   static Type u32() { return Type(32, false); }
-  bool is64() const { return !isVoid && !sd && bits == 64; }
-  bool isStruct() const { return sd != nullptr; }
+  static Type ptrTo(const Type &t) {
+    Type p(32, false);
+    p.ptr = true;
+    p.sub = std::make_shared<Type>(t);
+    return p;
+  }
+  static Type arrayOf(const Type &t, int n) {
+    Type a(32, false);
+    a.arr = true;
+    a.arrLen = n;
+    a.sub = std::make_shared<Type>(t);
+    return a;
+  }
+  bool isPtr() const { return ptr; }
+  bool isArray() const { return arr; }
+  bool isInt() const { return !isVoid && !sd && !ptr && !arr; }     // an integer type
+  bool isScalar() const { return isInt() || ptr; }
+  bool is64() const { return isInt() && bits == 64; }
+  bool isStruct() const { return sd != nullptr && !ptr && !arr; }
+  const Type &target() const { return *sub; }   // pointee / element
   int words() const;          // 32-bit words a value of this type occupies
   std::string str() const;
   bool operator==(const Type &o) const {
+    if (ptr != o.ptr || arr != o.arr) return false;
+    if (ptr) return *sub == *o.sub;
+    if (arr) return arrLen == o.arrLen && *sub == *o.sub;
     return isVoid == o.isVoid && sd == o.sd && (sd || (bits == o.bits && sign == o.sign));
   }
 };
+// Program mode memory layout (big-endian, ILP32; 64-bit integers are two
+// words, high word first, 4-byte aligned).
+int sizeOf(const Type &t);
+int alignOf(const Type &t);
+bool hasArray(const Type &t);   // an array, or a struct with an array inside
 
-// struct name { fields }: plain value semantics, scalar or struct fields.
+// struct name { fields }: plain value semantics; fields are scalars, structs
+// or (program mode) arrays.
 struct StructDef {
   std::string name;
   std::vector<std::pair<std::string, Type>> fields;
@@ -81,6 +116,17 @@ class Node {
   virtual ~Node() {}
 };
 
+// An lvalue: a register variable (sym), or memory at an address that is
+// absolute (off), frame-relative (fobj + off) or base register + off.
+struct LV {
+  Type ty;
+  Sym *sym = nullptr;
+  Operand base;
+  int32_t off = 0;
+  int fobj = -1;
+  bool ok = false;
+};
+
 class Expr : public Node {
  public:
   virtual EV gen(CG &cg) = 0;
@@ -88,6 +134,9 @@ class Expr : public Node {
   virtual void genCond(CG &cg, BasicBlock *t, BasicBlock *f);
   // The variable (or struct field) an assignment writes, or null.
   virtual Sym *lvalueSym(CG &cg) { (void)cg; return nullptr; }
+  // Program mode: the object the expression designates (ok false if none).
+  virtual bool isLvalue() const { return false; }
+  virtual LV lvalue(CG &cg);
 };
 
 class IntLit : public Expr {
@@ -103,6 +152,8 @@ class VarRef : public Expr {
   VarRef(const char *n) : name(n) {}
   EV gen(CG &cg) override;
   Sym *lvalueSym(CG &cg) override;
+  bool isLvalue() const override { return true; }
+  LV lvalue(CG &cg) override;
 };
 
 class MemberExpr : public Expr {   // base.field
@@ -111,6 +162,41 @@ class MemberExpr : public Expr {   // base.field
   MemberExpr(Expr *b, const char *f) : base(b), field(f) {}
   EV gen(CG &cg) override;
   Sym *lvalueSym(CG &cg) override;
+  bool isLvalue() const override { return base->isLvalue(); }
+  LV lvalue(CG &cg) override;
+};
+
+// program mode: *p, &x, a[i] (p->f is (*p).f), the comma operator
+class DerefExpr : public Expr {
+ public:
+  Expr *e;
+  DerefExpr(Expr *e) : e(e) {}
+  EV gen(CG &cg) override;
+  bool isLvalue() const override { return true; }
+  LV lvalue(CG &cg) override;
+};
+
+class AddrOfExpr : public Expr {
+ public:
+  Expr *e;
+  AddrOfExpr(Expr *e) : e(e) {}
+  EV gen(CG &cg) override;
+};
+
+class IndexExpr : public Expr {
+ public:
+  Expr *a, *i;
+  IndexExpr(Expr *a, Expr *i) : a(a), i(i) {}
+  EV gen(CG &cg) override;
+  bool isLvalue() const override { return true; }
+  LV lvalue(CG &cg) override;
+};
+
+class CommaExpr : public Expr {
+ public:
+  Expr *l, *r;
+  CommaExpr(Expr *l, Expr *r) : l(l), r(r) {}
+  EV gen(CG &cg) override;
 };
 
 class UnaryExprNode : public Expr {
@@ -172,6 +258,16 @@ class CastExpr : public Expr {
   EV gen(CG &cg) override;
 };
 
+// sizeof(type) or sizeof expr (program mode): a u32 constant. The operand
+// is not evaluated.
+class SizeofExpr : public Expr {
+ public:
+  Type t; std::vector<Expr *> dims; Expr *e;   // a type (with array dims), or e
+  SizeofExpr(Type t, std::vector<Expr *> d) : t(t), dims(std::move(d)), e(nullptr) {}
+  explicit SizeofExpr(Expr *e) : e(e) {}
+  EV gen(CG &cg) override;
+};
+
 class CallExpr : public Expr {
  public:
   std::string name; std::vector<Expr *> args;
@@ -193,7 +289,18 @@ class Block : public Stmt {
   void gen(CG &cg) override;
 };
 
-struct DeclItem { const char *name; Expr *init; int line; };
+// A braced initializer: `{ a, { b, c }, ... }` (program mode).
+struct InitList {
+  std::vector<std::pair<Expr *, InitList *>> items;   // one of the two is set
+};
+
+// One declarator: `**name[3][4] = init`. ptrs and dims are program mode.
+struct DeclItem {
+  const char *name; Expr *init; int line;
+  int ptrs = 0;
+  std::vector<Expr *> dims;   // null for `[]`
+  InitList *list = nullptr;   // a braced initializer instead of init
+};
 
 class DeclStmt : public Stmt {
  public:
@@ -290,6 +397,8 @@ class FnDecl : public Node {
   bool isInline = false;   // expanded at every call; may take reference parameters
   const char *asmSpec = nullptr;   // extern ... asm("..."): a hand-written routine's register contract
   Function *fn = nullptr;
+  bool proto = false;      // a declaration without a body (program mode)
+  bool sret = false;       // program mode: returns more than two words through a hidden pointer
   FnDecl(Type r, const char *n, std::vector<Param> p, Block *b, bool e)
       : ret(r), name(n), params(std::move(p)), body(b), entry(e) {}
 };
@@ -300,10 +409,18 @@ class ConstDecl : public Node {
   ConstDecl(Type t, DeclItem i) : t(t), item(i) {}
 };
 
+// A global variable declaration (program mode): storage in the data section.
+class GlobalDecl : public Node {
+ public:
+  Type t; std::vector<DeclItem> items;
+  GlobalDecl(Type t, std::vector<DeclItem> i) : t(t), items(std::move(i)) {}
+};
+
 class TransUnit {
  public:
   std::vector<FnDecl *> fns;
   std::vector<ConstDecl *> consts;
+  std::vector<GlobalDecl *> globals;
 };
 
 // Builds the TAC of a translation unit (ast.cpp).

@@ -68,10 +68,16 @@ static bool greedyAllocate(Program *p, AllocProblem &ap, const PrefMap &prefs) {
   std::map<Function *, std::set<int>, BySeq> used;   // registers f and its callees write
   std::set<Function *, BySeq> done;
   bool ok = true;
+  // callees in program order, not pointer order, so the result never
+  // depends on where the heap put the Function objects
+  std::map<Function *, size_t, BySeq> pos;
+  for (size_t k = 0; k < p->funcs.size(); k++) pos[p->funcs[k]] = k;
   std::function<void(Function *)> visit = [&](Function *f) {
     if (done.count(f)) return;
     done.insert(f);
-    for (Function *g : f->callees) visit(g);
+    std::vector<Function *> cs(f->callees.begin(), f->callees.end());
+    std::sort(cs.begin(), cs.end(), [&](Function *a, Function *b) { return pos[a] < pos[b]; });
+    for (Function *g : cs) visit(g);
     // dominance order: entry values, then each block's definitions in RPO
     std::vector<Reg *> order(f->entryRegs.begin(), f->entryRegs.end());
     order.insert(order.end(), f->params.begin(), f->params.end());

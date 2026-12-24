@@ -1,10 +1,9 @@
 // -*-c++-*-
 /* tac.h: the three-address code of the uisa millicode compiler.
  *
- * Forked from Decaf's tac.h. Decaf's TAC named stack slots (Location) and
- * had a separate renamed form (rVariable); here one Reg class serves both:
- * before SSA construction a Reg is a source variable that may be assigned
- * many times, afterwards every Reg has exactly one definition. All values
+ * One Reg class serves before and after SSA construction: before it a Reg
+ * is a source variable that may be assigned many times, afterwards every
+ * Reg has exactly one definition. All values
  * are 32 bits; the front end has already applied C's conversions and split
  * 64-bit values into pairs of 32-bit words.
  */
@@ -61,6 +60,7 @@ class Reg {
   int color = -1;             // assigned x register
   int precolor = -1;          // fixed x register (entry-ABI values)
   bool isVar = false;         // a source variable (before SSA)
+  bool noSpill = false;       // program mode: a spill temporary (never spilled again)
   Reg(int id, std::string name, Function *fn) : id(id), name(std::move(name)), fn(fn) {}
   std::string str() const { return name + "." + std::to_string(id); }
 };
@@ -95,6 +95,10 @@ enum class Op {
   CallRes,                                       // dst = second result word of the Call just before
   Phi,                                           // dst = phi(a[i] from preds[i])
   PWrite,                                        // phys register `phys` = a0
+  // program mode (--program): memory and the frame
+  Load,                                          // dst = mem[a0 + disp] (memBytes, memSigned; fobj: base is that frame object)
+  Store,                                         // mem[a0 + disp] = a1
+  FrameAddr,                                     // dst = address of frame object fobj + disp
   // terminators
   Br,                                            // if (a0 cond a1) goto t else f
   Jmp,                                           // goto t
@@ -120,6 +124,10 @@ class Instr {
   int line = 0;
   int disp = 0;                                  // displacement folded into the address argument
   bool falloff = false;                          // Stop: control reached the end of the function
+  int memBytes = 4;                              // Load/Store: access size
+  bool memSigned = false;                        // Load: sign-extend
+  int fobj = -1;                                 // Load/Store/FrameAddr: frame object the address is relative to
+  std::vector<Reg *> clobbers;                   // program mode Call: registers the call writes (beyond dst)
   Instr(Op op) : op(op) {}
   bool isTerm() const { return op == Op::Br || op == Op::Jmp || op == Op::Switch || op == Op::Ret || op == Op::Stop; }
   bool hasSideEffects() const;
@@ -166,6 +174,26 @@ class Function {
   std::vector<BasicBlock *> blocks;
   std::vector<Reg *> regs;
   std::set<Function *, BySeq> callees;
+  // loop-invariant code motion: each hoisted instruction and the header of
+  // the loop it first left (codegen.cpp; undone if registers run out)
+  std::vector<std::pair<Instr *, BasicBlock *>> hoisted;
+  // program mode: the stack frame (offsets assigned after register allocation)
+  struct FrameObj {
+    enum Kind { Local, Spill, InArg, OutArg } kind = Local;
+    int size = 4, align = 4;
+    int index = 0;               // InArg/OutArg: the stack argument word
+    int offset = 0;              // from sp after the prologue
+  };
+  std::vector<FrameObj> frame;
+  int addFrameObj(FrameObj::Kind k, int size, int align, int index = 0) {
+    FrameObj o;
+    o.kind = k;
+    o.size = size;
+    o.align = align;
+    o.index = index;
+    frame.push_back(o);
+    return (int)frame.size() - 1;
+  }
   int nextBlock = 0;
   Function(std::string name) : name(std::move(name)) {}
   Reg *newReg(const std::string &n) {
@@ -190,9 +218,15 @@ struct RegPairLess {
   }
 };
 
+// Program mode: the initialized data section (big-endian bytes at DATA_BASE).
 struct Program {
   std::vector<Function *> funcs;
+  std::vector<uint8_t> data;
 };
+
+// --program: general C programs (stack, calling convention, memory) instead
+// of millicode. Millicode mode is the default and is unaffected.
+extern bool g_program;
 
 const IntrinsicDesc *findIntrinsic(const std::string &name);
 std::vector<NamedConst> specConsts();

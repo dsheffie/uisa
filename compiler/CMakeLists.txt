@@ -45,7 +45,7 @@ FLEX_TARGET(scanner scanner.l ${CMAKE_CURRENT_BINARY_DIR}/scanner.cpp)
 ADD_FLEX_BISON_DEPENDENCY(scanner parser)
 
 add_executable(ucc
-  main.cpp ast.cpp tac.cpp codegen.cpp backend.cpp regalloc.cpp
+  main.cpp ast.cpp tac.cpp codegen.cpp backend.cpp regalloc.cpp progback.cpp
   ${BISON_parser_OUTPUTS} ${FLEX_scanner_OUTPUTS} ${INTRINSICS})
 target_include_directories(ucc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(ucc PRIVATE libz3)

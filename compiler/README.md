@@ -6,13 +6,12 @@ write by hand (SoftFloat-style extended-precision FP first) still has to obey
 the millicode rules: no memory stack, no spilling, a 4-deep hardware return
 stack, and register allocation across the whole program.
 
-It is a fork of the Decaf compiler (`decaf/proj4`): the flex/bison front end,
-the AST-emits-TAC structure, and Decaf's SSA construction (Lengauer-Tarjan
+A flex/bison front end builds an AST whose nodes emit three-address code
+straight into basic blocks. The middle end builds SSA (Lengauer-Tarjan
 dominators, dominance frontiers, liveness-pruned phi placement, renaming
-along the dominator tree) survive. The Java object model and the LLVM back end
-are gone. The new back end selects uisa instructions, takes the program out
-of SSA with parallel copies, and allocates registers for the whole program at
-once with z3.
+along the dominator tree) and optimizes it. The back end selects uisa
+instructions, allocates registers for the whole program at once while the
+code is still in SSA, and only then takes it out of SSA with parallel copies.
 
 ```
 make compiler                       # CMake build into build/compiler (needs flex, bison 3, python3 + PyYAML)
@@ -85,9 +84,11 @@ Labels must be unique across all sources (checked). `millicode/bitfield.c`
   (`millicode/bitfield.c`):
   `extern ea_res ea_addr(u32 ea, u32 size, u32 ext_off) asm("x20 x21 x22 ->
   x23 x4; reads x2 x3 x4; clobbers x16-x19 x24-x26; depth 3");`
-- Not in the language: pointers, arrays, unions, floats, globals that are
-  not constants, the comma operator, char literals, string literals outside
-  `asm("...")`, and the preprocessor beyond `#include`.
+- Not in the millicode language: pointers, arrays, unions, floats, globals
+  that are not constants, the comma operator, char literals, string literals
+  outside `asm("...")`, and the preprocessor beyond `#include`. Pointers,
+  arrays, mutable globals and the comma operator exist in program mode
+  (below) and are errors in millicode.
 
 ## 64-bit types
 
@@ -159,6 +160,60 @@ which the compiler emits itself) and `lui/auipc` is available as
 - Flags are not modelled as values: intrinsics that read or write the renamed
   flags keep their program order, and the compiler never reorders anything.
 
+## The idea: allocate in SSA, so "fits without spilling" is a static check
+
+Millicode has no stack, so it cannot spill. The compiler therefore has to
+decide, before it allocates anything, whether every function fits in the 31
+allocatable registers, and when one does not, say exactly where. For
+register allocation in general that question is graph colouring, which is
+NP-complete: the only way to know whether k registers suffice is to try.
+SSA form removes the difficulty:
+
+- **The interference graph of an SSA program is chordal.** In strict SSA
+  every use is dominated by the value's single definition, so each live range
+  is a connected subtree of the dominator tree, and the intersection graph of
+  subtrees of a tree is chordal (Hack, Grund and Goos; Bouchez, Darte and
+  Rastello; Brisk et al., all 2005-06).
+- **For a chordal graph the chromatic number equals the largest clique**,
+  and colouring the vertices greedily in a perfect elimination order uses
+  exactly that many colours. For SSA that order is simply the definitions in
+  dominator-tree order.
+- **The largest clique is the most values live at one program point.**
+  Subtrees of a tree that pairwise intersect share a common node (the Helly
+  property), so a clique of live ranges is a set of values all live at the
+  same point. MaxLive, the size of the largest live set, falls out of one
+  liveness scan.
+
+So a function needs exactly MaxLive registers, no more and no fewer. ucc
+computes it before allocation and rejects a function over 31 with the names
+of the values live at the peak, and when the check passes the greedy
+allocator (stage 1 below) is guaranteed to succeed; z3 only reduces moves.
+The rest of the design keeps that bound exact:
+
+- **Leave SSA after allocation.** Phis become parallel copies on the
+  incoming edges, which only permute values already in registers: a cycle
+  goes through a register free on that edge when there is one, otherwise
+  three-xor swaps. Leaving SSA never needs an extra register.
+- **Calls.** Without a stack, a value live across a call must sit in a
+  register that the callee, and everything it calls, never writes. A
+  function's need is therefore MaxLive, or for some call the values live
+  across it plus the callee's own need, whichever is larger; with recursion
+  ruled out the call graph is acyclic, so this is computed callees first and
+  checked against 31 too. There is no fixed calling convention: every
+  function's parameter and result registers are part of the one
+  whole-program solution.
+- **Constraints that would break chordality are preferences.** Copies, tied
+  operands (merge forms), phi operands, call arguments and results only ask
+  for the same register; when they cannot have it the emitter adds a move.
+  The values pinned to registers (entry-ABI values in x1-x4) are all defined
+  at function entry, the start of the elimination order.
+- **Optimizations answer to the same bound.** Value numbering and loop
+  hoisting lengthen live ranges, so constants are shared only within a block
+  and loop hoists are undone in any function they push over the budget.
+
+Program mode (`--program`) has a stack and spills, so it uses a conventional
+Chaitin-Briggs allocator instead (below).
+
 ## Rules the compiler enforces
 
 - **No recursion.** The call graph must be acyclic; a cycle is reported with
@@ -209,6 +264,48 @@ which the compiler emits itself) and `lui/auipc` is available as
   correction loops) the weighted move cost goes from 1060 (greedy) to about
   460 in 80 s, with every inner loop move removed; what remains is in the
   large outer loop bodies.
+- **SSA optimization.** Repeated to a fixed point: constant folding and
+  algebraic simplification, copy propagation, dead-code removal, CFG
+  cleanup, and global value numbering: a walk of the dominator tree with a
+  scoped table of the values computed so far (ALU operations, extensions,
+  frame addresses and the pure base intrinsics, with commutative operands
+  ordered), so an expression that a dominating one already computed is
+  reused instead of recomputed. Anything that reads state is never merged
+  (guest registers, CSRs, guest flags, memory intrinsics); program-mode loads
+  are reused within a block until the next store or call. After
+  legalization a second pass merges the constants that legalization put in
+  registers: within each block in millicode (a constant kept live across
+  blocks would hold a register everywhere, and millicode cannot spill),
+  across the dominator tree in program mode. Together they remove about 4%
+  of the millicode (`fpu.c`, the softfloat tests) and 12% of program-mode
+  code, which also runs about 17% fewer instructions.
+- **Loop-invariant code motion.** Once the rest has settled, and again
+  after legalization (so materialized constants and `lui` address halves
+  move too): pure values whose operands are all defined outside a loop move
+  to its preheader (the one outside predecessor, or a new block on that
+  edge), innermost loops first. uisa ALU operations never fault, so a value
+  the loop might not have computed is safe to compute early; loads and state
+  reads stay. Hoisting stops when a loop's estimated pressure (SSA liveness)
+  reaches the register budget. Program mode leaves loops that call alone (a
+  value live across the call needs a callee-saved register, and its save
+  and restore cost more code than the hoist saves). Millicode logs every
+  hoist; when a function, with what it calls, then exceeds the registers,
+  its hoists go back to the top of their loop headers before allocation
+  (`-v` reports it). Program mode runs about 15% fewer instructions with
+  code size unchanged.
+- **Code hoisting.** When every successor of a branch is reached only from
+  it and all of them compute the same pure value from operands available at
+  the branch, the value is computed once before the branch. In program mode
+  the same applies after legalization to constants (not in millicode, for
+  the reason constants are only merged within a block).
+- **Tail merging.** On the final assembly, after allocation, where
+  identical text is identical work: two blocks that end in the same
+  instructions and continue to the same place (the same jump target or
+  fall-through label, or the same return or no-return instruction) keep one
+  copy, and the other jumps into it. Then branches to blocks that only jump
+  go straight to the destination, jumps to the next label disappear, and
+  blocks nothing reaches are deleted. A `bx` jump table is never touched.
+  It trades a jump executed on the merged path for the instructions saved.
 - **Out of SSA.** Critical edges are split; phis become parallel copies on
   the incoming edge. A cycle of three or more copies goes through a scratch
   register when one is free on that edge (one the function or its callees
@@ -222,16 +319,153 @@ which the compiler emits itself) and `lui/auipc` is available as
 - Uses of variables that may be unassigned, falling off the end of a non-void
   function or an entry function, and calling an entry function are errors.
 
+## Program mode (`--program`)
+
+`ucc --program` compiles ordinary C programs (csmith tests, benchmarks) to
+code that runs on the uisa ISS and the uisa RTL. Millicode mode, the default,
+is unchanged: same rules, same z3 allocator, byte-identical output.
+
+```
+build/compiler/ucc --program -o prog.s prog.c       # code + data section
+python3 compiler/prog/uimage.py prog.s -o prog.hex   # program image
+build/prun prog.hex                                  # run on the ISS: "result <x10> steps <n>"
+python3 compiler/prog/test_prog.py [N [seed]] [--csmith N]   # differential tests vs the host cc
+```
+
+**Pipeline.** The front end, SSA construction and SSA cleanups are shared
+with millicode. Then (`progback.cpp`): out of SSA first (critical edges split,
+phis become parallel copies sequentialized before allocation, a cycle through
+a new temporary); ABI lowering; per function, Chaitin-Briggs graph colouring
+with iterated register coalescing (George & Appel: conservative Briggs and
+George coalescing, freezing, optimistic spilling); spilled values get stack
+slots and short-lived temporaries, and allocation repeats until nothing
+spills; then the frame is laid out and the code emitted. The recursion and
+return-stack rules do not apply: calls are `jal x1, f` and returns
+`jalr x0, x1, 0`, with ra saved in the frame, so recursion and call depth are
+limited only by the stack.
+
+**Calling convention.**
+
+| registers | use |
+|---|---|
+| x0 | zero |
+| x1 | return address (saved in the frame by non-leaf functions) |
+| x2 | stack pointer (grows down, 8-byte aligned frames) |
+| x10-x17 | argument words 1-8; x10-x11 result words |
+| x3-x7, x10-x17, x28-x30 | caller-saved (a call clobbers them) |
+| x8, x9, x18-x27 | callee-saved (saved and restored when a function uses them) |
+| x31 | reserved for the emitter (frame offsets beyond the 12-bit displacement) |
+
+Argument words past the eighth go on the stack: word 9 at `sp + 0` of the
+caller at the call, word 10 at `sp + 4`, ... A 64-bit value is two words (low
+first); a struct its fields' words. A result of more than two words (a large
+struct) goes through a hidden first argument: the caller passes the address
+of a frame object and the callee stores the result there.
+
+Frame (from sp after the prologue, upward): outgoing stack arguments; locals
+in memory (arrays, address-taken variables); spill slots; saved callee-saved
+registers; saved ra. The incoming stack arguments follow the frame.
+
+**Memory map.** Everything is in the hidden (physical) space, accessed with
+`ld.*.h` / `st.*.h`; memory is flat and identity-mapped, big-endian:
+
+| address | |
+|---|---|
+| `0x00000000` | code: `_start` (sets sp, `jal x1, main`, `halt 0`), then the functions |
+| `0x00100000` | data: every global, initialized (zero where no initializer says otherwise) |
+| below `0x00800000` | the stack (sp starts at `0x00800000`) |
+
+Globals are addressed absolutely (`lui` + displacement), so a global's
+address is a link-time constant usable in initializers (`u32 *p = &g[3];`).
+
+**Image and entry convention.** `uimage.py` assembles the code with
+`tools/uisa.py` and writes a text image: `@<byte address>` lines start a
+segment, each following line is one big-endian 32-bit word (`#` lines are
+comments). Execution starts at address 0; the program ends with `halt 0`
+and main's return value in x10 (for csmith programs, the checksum).
+`compiler/prog/prun.cc` is the reference loader and ISS; it rejects
+misaligned or out-of-range accesses, guest-space accesses and millicode-only
+control flow. The instructions used are the uisa base operations, `jal`,
+`jalr`, `lui`, `halt`, and the `.h` loads and stores.
+
+**Language additions** (program mode only):
+- Global variables with initializers (constant expressions, including
+  addresses of globals and their elements), `static` (ignored: one
+  translation unit) and `const` on aggregates (read-only data is ordinary
+  data).
+- Pointers (any depth, to integers, structs, pointers and `void`), `&`, `*`,
+  `->`, pointer arithmetic scaled by the pointee size, pointer differences,
+  comparisons, casts between pointers and integers.
+- Arrays (any number of dimensions, of integers, pointers and structs), global
+  and local, with braced initializers (the elements not named are zero);
+  `a[i]` is `*(a + i)`; arrays decay to pointers; array parameters are
+  pointers.
+- Array fields in structs (`struct s { u16 v[4]; u8 m[2][3]; };`, dimensions
+  are integer constant expressions). A struct value carries its arrays:
+  assignment, by-value arguments and results copy every element (a result
+  over 2 words goes through the hidden pointer, so large structs are copied
+  through memory); `s.v` on its own decays to a pointer as any array does.
+- `sizeof(type)`, `sizeof(type[n]...)` and `sizeof expr`: a `u32` constant
+  from program mode's layout (so it differs from the LP64 host for pointers
+  and for structs with 64-bit fields). The operand is not evaluated.
+- Locals whose address is taken, arrays, structs that contain arrays and
+  braced-initialized locals live in the frame (so do by-value struct
+  parameters that contain arrays); every other local stays in registers.
+- The comma operator; prototypes (`int f(int);`); `main` may take arguments
+  (they are not set).
+- C's integer keywords and their combinations with LP64 sizes, as on the
+  host: `char` 8 (signed), `short` 16, `int` 32, `long` and `long long` 64,
+  `signed`/`unsigned`; an `L` suffix makes a constant 64-bit like `LL`. So a
+  csmith program means the same thing on the host and on uisa.
+- Layout: big-endian, natural alignment capped at 4 (64-bit values are two
+  words, high word first), structs padded as C pads them. Pointers are 32
+  bits.
+- Intrinsics: only the uisa base operations (no guest registers, flags,
+  memory spaces or millicode control).
+
+Not supported yet: function pointers, unions, floats, bitfields, `volatile` (csmith is run without unions,
+bitfields, floats and volatiles), pointers to arrays (`int (*p)[4]`), string
+and char literals, varargs.
+
+**Tests** (`compiler/prog/`). `test_prog.py` compiles each program twice:
+natively with the host `cc` (`host_prog.h` provides ucc's type names,
+`-fwrapv`) and with `ucc --program` + `uimage.py` + `prun`, and compares the
+results. Programs: `tests/*.c` (hand-written: calls and recursion, memory and
+pointers, spilling, large frames and stack arguments, array fields and
+sizeof), `tests_csmith/*.c`
+(csmith-format), then random programs from `gen_prog.py`, a csmith-style
+generator (globals, arrays, structs, pointers to pointers, loops, switch,
+recursion; UB-free by construction; main returns the CRC of every global).
+With csmith installed (`csmith` on PATH or `CSMITH=...`), `--csmith N` also
+runs N csmith programs: both builds are preprocessed with
+`compiler/prog/csmith/csmith.h`, a stand-in for csmith's runtime (its safe
+math names, the CRC, `platform_main_end` returning the checksum). csmith has
+no MacPorts port; build it from source without sudo:
+
+```
+git clone https://github.com/csmith-project/csmith ~/code/csmith
+cmake -S ~/code/csmith -B ~/code/csmith/build -DCMAKE_INSTALL_PREFIX=$HOME/code/csmith/local
+cmake --build ~/code/csmith/build -j8 && cmake --install ~/code/csmith/build
+CSMITH=~/code/csmith/local/bin/csmith python3 compiler/prog/test_prog.py 0 1 --csmith 200
+```
+
+(`local`, not `install`: on a case-insensitive file system that name is
+csmith's `INSTALL` file.) csmith programs can run for minutes or forever;
+like csmith's own scripts, the driver skips (and counts) any program that
+runs longer than 5 s natively or 500M ISS steps.
+
 ## Layout
 
 | file | |
 |---|---|
-| `scanner.l`, `parser.y` | front end (from Decaf) |
+| `scanner.l`, `parser.y` | front end |
 | `ast.h`, `ast.cpp` | AST, semantic checks, C conversions, TAC generation |
 | `tac.h`, `tac.cpp` | the three-address code (one `Reg` class before and after SSA) |
-| `codegen.h`, `codegen.cpp` | CFG cleanup, dominators, SSA construction, SSA cleanups (from Decaf) |
+| `codegen.h`, `codegen.cpp` | CFG cleanup, dominators, SSA construction, SSA optimization (GVN, LICM) |
 | `backend.h`, `backend.cpp` | legalization, liveness/interference, pressure checks, emission |
 | `regalloc.cpp` | the z3 allocation model |
+| `progback.cpp`, `emit.h` | program mode: out of SSA, ABI, iterated register coalescing, frames; shared emission |
+| `prog/` | program mode tools and tests: `uimage.py`, `prun.cc`, `test_prog.py`, `gen_prog.py`, the csmith shim |
 | `gen_intrinsics.py` | intrinsic table and ISA constants from `spec/uisa.yaml` |
 | `tests/` | `test_ucc.py`: differential tests (ucc + uisa ISS vs native, random guest states) and expected compile errors |
 
