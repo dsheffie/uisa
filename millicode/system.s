@@ -348,6 +348,26 @@ wr_srp:
         ret
 
 ; ---------------------------------------------------------------------------
+; RESET (privileged): hold the reset output for 512 cycles (M68040 UM 7.10).
+; Only the pin: no register, cache or ATC of the processor changes.  The 512
+; decrements are one dependence chain, so they take at least a cycle each, and
+; both CSR writes serialize.
+; ---------------------------------------------------------------------------
+reset_insn:
+        andi    x9, gsr, 0x2000
+        b.eq    x9, x0, privilege
+        cpush   x0, 0                   ; no cache: only wait for the older stores
+        addi    x11, x0, 1
+        csrw    rsto, x11
+        addi    x10, x0, 512
+reset_wait:
+        addi    x10, x10, -1
+        addi    x10, x10, -1
+        b.ne    x10, x0, reset_wait
+        csrw    rsto, x0
+        jal     x0, exit
+
+; ---------------------------------------------------------------------------
 ; common exits
 ; ---------------------------------------------------------------------------
 exit:

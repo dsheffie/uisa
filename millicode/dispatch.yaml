@@ -11,6 +11,7 @@ handlers:
   "MOVE to/from SR, CCR, USP": move_sr
   "ORI/ANDI/EORI to CCR, SR": logic_sr
   MOVEC: movec
+  RESET: reset_insn
   DBcc: dbcc
   CMPM: cmpm
   MULx: mull
