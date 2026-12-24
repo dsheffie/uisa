@@ -879,6 +879,7 @@ Syntax: `ld.32.gd rd, disp(rs1)`; stores take the data register in the rd positi
 | 0x22 | `fpiar` | all | 68881 FPIAR: the address of the last FP instruction that set it. |
 | 0x23 | `fflags` | `0x0000001f` | IEEE exceptions accrued by the FP ops: NV 4, DZ 3, OF 2, UF 1, NX 0. Every FP arithmetic or conversion op ORs in what it raises; a read sees every older FP op's flags (an implementation orders it after them). |
 | 0x24 | `fpused` | `0x00000001` | Bit 0: the FPU has been used since its last reset (68040 FSAVE: an idle frame; clear: a null frame). Not 68k-visible. |
+| 0x25 | `rsto` | `0x00000001` | Bit 0 drives the processor's reset output (68040 RSTO, asserted while 1). The RESET instruction's millicode holds it for at least 512 cycles; nothing in the processor is reset by it. |
 | 0x40 | `mstatus` | all | Micro-engine status: pending interrupt level, trace pending, locked-sequence active. |
 | 0x41 | `fault_addr` | all | Guest access fault: faulting address (68040 frame FA and WB3A). |
 | 0x42 | `fault_status` | all | Guest access fault: 68040 special status word (SSW): read/write, size, transfer type and modifier, continuation bits. |
