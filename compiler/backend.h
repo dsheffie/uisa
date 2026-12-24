@@ -29,9 +29,12 @@ struct AllocProblem {
 };
 
 // Liveness, interference, copy preferences and live-across-call sets.
-void buildAllocProblem(Program *p, AllocProblem &ap);
+// (report false: no diagnostic for a function over the budget; maxLive shows it)
+void buildAllocProblem(Program *p, AllocProblem &ap, bool report = true);
 // Check register pressure against the register file; hard errors, no spilling.
 void checkPressure(Program *p, AllocProblem &ap);
+// The functions checkPressure would reject (no diagnostics).
+std::vector<Function *> overPressure(Program *p, AllocProblem &ap);
 // Assign Reg::color for every value (regalloc.cpp): the greedy allocation,
 // or with `optimize` the z3 search under the resource budget `rlimit`.
 void allocateRegisters(Program *p, AllocProblem &ap, unsigned rlimit, bool optimize, bool verbose);
@@ -41,5 +44,13 @@ void verifyAllocation(Program *p, AllocProblem &ap);
 void emitProgram(Program *p, FILE *out, const char *srcName);
 
 int numColors();   // allocatable x registers (x1..x31)
+
+// Program mode (progback.cpp): the memory map, all in the hidden space, and
+// the emitter (out of SSA, ABI lowering, graph-colouring allocation with
+// spills, stack frames).
+const uint32_t PROG_CODE_BASE = 0x00000000;
+const uint32_t PROG_DATA_BASE = 0x00100000;
+const uint32_t PROG_STACK_TOP = 0x00800000;
+void emitProgramMode(Program *p, FILE *out, const char *srcName);
 
 #endif

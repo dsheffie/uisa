@@ -1,4 +1,4 @@
-/* scanner.l: the C-subset scanner (forked from Decaf's scanner.l). */
+/* scanner.l: the C-subset scanner. */
 
 %{
 #include <cerrno>
@@ -61,10 +61,18 @@ IDENTIFIER        [a-zA-Z_][a-zA-Z_0-9]*
 "s32"               { yylval.type = new Type(32, true); return T_Type; }
 "u64"               { yylval.type = new Type(64, false); return T_Type; }
 "s64"               { yylval.type = new Type(64, true); return T_Type; }
-"int"               { yylval.type = new Type(32, true); return T_Type; }
-"unsigned"          { yylval.type = new Type(32, false); return T_Type; }
+"int"               { yylval.type = new Type(32, true); yylval.type->kw = 4; return T_Type; }
+"unsigned"          { yylval.type = new Type(32, false); yylval.type->kw = 1; return T_Type; }
+"signed"|"long"|"short"|"char" {
+                      /* program mode: C's integer keywords, LP64 sizes (long is 64 bits) */
+                      if (!g_program) error(yylineno, "'%s' is not part of the millicode C subset", yytext);
+                      int k = yytext[0] == 's' ? (yytext[1] == 'i' ? 2 : 8) : yytext[0] == 'l' ? 16 : 64;
+                      yylval.type = new Type(k == 8 ? 16 : k == 16 ? 64 : k == 64 ? 8 : 32, true);
+                      yylval.type->kw = k;
+                      return T_Type; }
 "const"             { return T_Const; }
 "struct"            { return T_Struct; }
+"sizeof"            { return T_Sizeof; }
 "typedef"           { return T_Typedef; }
 "inline"            { return T_Inline; }
 "extern"            { return T_Extern; }
@@ -82,10 +90,12 @@ IDENTIFIER        [a-zA-Z_][a-zA-Z_0-9]*
 "return"            { return T_Return; }
 "break"             { return T_Break; }
 "continue"          { return T_Continue; }
-"float"|"double"|"long"|"char"|"short"|"union"|"static" {
+"static"            { if (!g_program) error(yylineno, "'static' is not part of the millicode C subset"); }
+"float"|"double"|"union" {
                       error(yylineno, "'%s' is not part of the millicode C subset", yytext); }
 
  /* -------------------- Operators ----------------------------- */
+"->"                { return T_Arrow; }
 "<="                { return T_Le; }
 ">="                { return T_Ge; }
 "=="                { return T_Eq; }
@@ -102,7 +112,7 @@ IDENTIFIER        [a-zA-Z_][a-zA-Z_0-9]*
 [-+*/%=,;!~<>()\[\]{}:?&|^.] { return yytext[0]; }
 
  /* -------------------- Constants ------------------------------ */
-(0[xX]{HEX_DIGIT}+|{DIGIT}+)([uU]|[uU]?[lL][lL]|[lL][lL][uU])? {
+(0[xX]{HEX_DIGIT}+|{DIGIT}+)([uU]|[uU]?[lL][lL]?|[lL][lL]?[uU])? {
                       /* C's rules with s32/u32/s64/u64 standing in for int/unsigned/long long:
                          the first type that holds the value, unsigned types only for hex
                          and octal constants or with a u suffix; ll forces 64 bits */
@@ -113,6 +123,9 @@ IDENTIFIER        [a-zA-Z_][a-zA-Z_0-9]*
                       bool decimal = yytext[0] != '0' || yytext[1] == 0;
                       bool u = strchr(end, 'u') || strchr(end, 'U');
                       bool ll = strchr(end, 'l') || strchr(end, 'L');
+                      int nl = 0;
+                      for (const char *q = end; *q; q++) nl += *q == 'l' || *q == 'L';
+                      if (nl == 1 && !g_program) error(yylineno, "'%s': the L suffix is only available with --program", yytext);
                       int bits = 32;
                       bool isU = false;
                       if (!ll && !u && v <= 0x7fffffffull) bits = 32;

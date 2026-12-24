@@ -97,7 +97,7 @@ std::string Operand::str() const {
 bool Instr::hasSideEffects() const {
   switch (op) {
     case Op::Intrin: return in->side_effects;
-    case Op::Call: case Op::PWrite: return true;
+    case Op::Call: case Op::PWrite: case Op::Store: return true;
     default: return isTerm();
   }
 }
@@ -105,7 +105,8 @@ bool Instr::hasSideEffects() const {
 static const char *opName(Op op) {
   static const char *n[] = {"copy", "add", "sub", "mul", "div", "divu", "rem", "remu", "and", "or", "xor",
                             "shl", "shr", "sar", "set", "sext8", "sext16", "zext8", "zext16", "intrin",
-                            "call", "callres", "phi", "pwrite", "br", "jmp", "switch", "ret", "stop"};
+                            "call", "callres", "phi", "pwrite", "load", "store", "frameaddr", "br", "jmp", "switch",
+                            "ret", "stop"};
   return n[(int)op];
 }
 
@@ -117,6 +118,9 @@ std::string Instr::str() const {
   if (op == Op::Intrin) s += std::string(" ") + in->name;
   if (op == Op::Call || op == Op::CallRes) s += " " + (callee ? callee->name : std::string("?"));
   if (op == Op::PWrite) s += std::string(" ") + regName(phys);
+  if (op == Op::Load || op == Op::Store) s += "." + std::to_string(memBytes * 8) + (memSigned ? "s" : "");
+  if (fobj >= 0) s += " [frame" + std::to_string(fobj) + "]";
+  if ((op == Op::Load || op == Op::Store || op == Op::FrameAddr) && disp) s += " +" + std::to_string(disp);
   for (size_t i = 0; i < a.size(); i++) {
     s += (i ? ", " : " ") + a[i].str();
     if (op == Op::Phi) s += "[" + preds[i]->label() + "]";

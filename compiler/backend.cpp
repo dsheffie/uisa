@@ -10,12 +10,10 @@
 #include <functional>
 
 #include "codegen.h"
+#include "emit.h"
 #include "errors.h"
 
-namespace spec {
-#include "uisa_intrinsics.inc"
-}
-using namespace spec;
+using namespace spec;   // the spec tables (emit.h)
 
 int numColors() { return NUM_XREGS - 1; }
 
@@ -109,6 +107,29 @@ void legalize(Function *f) {
     auto needReg = [&](Instr *i, size_t k) {
       if (i->a[k].isImm()) i->a[k] = mat(i->a[k].imm, i->line);
     };
+    // an address argument: base register + 12-bit displacement (constant
+    // addresses split into a materialized high part, base + constant folded)
+    auto addrArg = [&](Instr *i, size_t k) {
+      auto &a = i->a;
+      if (a[k].isImm()) {
+        int64_t v = (int64_t)a[k].imm + i->disp;
+        if (fits(v, MEM_LO, MEM_HI)) {
+          i->disp = (int32_t)v;
+          a[k] = Operand::preg(0);
+        } else {
+          int32_t lo = ((int32_t)v << 20) >> 20;   // sign-extended low 12 bits
+          a[k] = mat((int32_t)v - lo, i->line);
+          i->disp = lo;
+        }
+      } else if (a[k].isReg() && a[k].r->def && a[k].r->def->op == Op::Add) {
+        Instr *d = a[k].r->def;
+        if (d->a[1].isImm() && fits((int64_t)d->a[1].imm + i->disp, MEM_LO, MEM_HI) &&
+            (d->a[0].isReg() || (d->a[0].k == Operand::Phys && d->a[0].phys == 0))) {
+          i->disp += d->a[1].imm;
+          a[k] = d->a[0];
+        }
+      }
+    };
     for (Instr *i : b->ins) {
       auto &a = i->a;
       switch (i->op) {
@@ -178,6 +199,15 @@ void legalize(Function *f) {
           break;
         case Op::Call:
           for (size_t k = 0; k < a.size(); k++) needReg(i, k);
+          break;
+        case Op::Load:
+          if (i->fobj < 0) addrArg(i, 0);
+          break;
+        case Op::Store:
+          if (i->fobj < 0) addrArg(i, 0);
+          needReg(i, 1);
+          break;
+        case Op::FrameAddr:
           break;
         case Op::Intrin:
           for (size_t k = 0; k < a.size(); k++) {
@@ -299,7 +329,7 @@ static std::string names(const std::set<Reg *, BySeq> &s) {   // in creation ord
   return r;
 }
 
-void buildAllocProblem(Program *p, AllocProblem &ap) {
+void buildAllocProblem(Program *p, AllocProblem &ap, bool report) {
   std::map<Reg *, int, BySeq> order;
   auto addVal = [&](Function *f, Reg *r) {
     if (order.count(r)) return;
@@ -425,7 +455,7 @@ void buildAllocProblem(Program *p, AllocProblem &ap) {
         note(entry, f->line);
       }
     }
-    if (maxLive > numColors())   // reported once, where the pressure peaks
+    if (report && maxLive > numColors())   // reported once, where the pressure peaks
       error(worstLine, "%d values live at once in '%s' but only %d registers: %s", maxLive, f->name.c_str(),
             numColors(), names(worst).c_str());
     ap.maxLive[f] = maxLive;
@@ -434,7 +464,8 @@ void buildAllocProblem(Program *p, AllocProblem &ap) {
 
 // A necessary condition for whole-program allocation: along every call chain,
 // the values live across each call plus what the callee needs must fit.
-void checkPressure(Program *p, AllocProblem &ap) {
+static std::vector<Function *> pressureCheck(Program *p, AllocProblem &ap, bool report) {
+  std::vector<Function *> over;
   std::map<Function *, int, BySeq> need;
   std::map<Function *, std::string, BySeq> why;
   std::function<int(Function *)> needOf = [&](Function *f) -> int {
@@ -457,11 +488,16 @@ void checkPressure(Program *p, AllocProblem &ap) {
   };
   for (Function *f : p->funcs) {
     int n = needOf(f);
-    if (n > numColors())
+    if (n <= numColors()) continue;
+    over.push_back(f);
+    if (report)
       error(f->line, "'%s' needs at least %d registers but only %d exist: %s", f->name.c_str(), n, numColors(),
             why[f].c_str());
   }
+  return over;
 }
+void checkPressure(Program *p, AllocProblem &ap) { pressureCheck(p, ap, true); }
+std::vector<Function *> overPressure(Program *p, AllocProblem &ap) { return pressureCheck(p, ap, false); }
 
 void verifyAllocation(Program *p, AllocProblem &ap) {
   (void)p;
@@ -495,118 +531,7 @@ void verifyAllocation(Program *p, AllocProblem &ap) {
 // ---------------------------------------------------------------------------
 // emission
 // ---------------------------------------------------------------------------
-struct AsmLine {
-  enum Kind { Text, Label, Branch, Jump } kind = Text;
-  std::string text;              // Text: the instruction; Label: the name
-  Cond cond = Cond::EQ;          // Branch
-  std::string rs1, rs2, target;  // Branch / Jump
-  int line = 0;
-};
-
-class Emitter {
- public:
-  std::vector<AsmLine> out;
-  int curLine = 0;
-  void text(const std::string &s) {
-    AsmLine l;
-    l.text = s;
-    l.line = curLine;
-    out.push_back(l);
-  }
-  void label(const std::string &s) {
-    AsmLine l;
-    l.kind = AsmLine::Label;
-    l.text = s;
-    out.push_back(l);
-  }
-  void branch(Cond c, const std::string &a, const std::string &b, const std::string &t) {
-    // uisa has eq ne lt ge ltu geu; the others swap their operands
-    std::string x = a, y = b;
-    if (c == Cond::GT || c == Cond::LE || c == Cond::GTU || c == Cond::LEU) {
-      std::swap(x, y);
-      c = swapCond(c);
-    }
-    AsmLine l;
-    l.kind = AsmLine::Branch;
-    l.cond = c;
-    l.rs1 = x;
-    l.rs2 = y;
-    l.target = t;
-    l.line = curLine;
-    out.push_back(l);
-  }
-  void jump(const std::string &t) {
-    AsmLine l;
-    l.kind = AsmLine::Jump;
-    l.target = t;
-    l.line = curLine;
-    out.push_back(l);
-  }
-  void mov(const std::string &d, const std::string &s) {
-    if (d != s) text("add " + d + ", " + s + ", x0");
-  }
-  void li(const std::string &d, int32_t v) {
-    if (fits(v, ADDI_LO, ADDI_HI)) {
-      text("addi " + d + ", x0, " + std::to_string(v));
-      return;
-    }
-    uint32_t u = (uint32_t)v;
-    uint32_t lo = u & ((1u << LUI_SHIFT) - 1);
-    text("lui " + d + ", " + std::to_string(u >> LUI_SHIFT));
-    if (lo) text("ori " + d + ", " + d + ", " + std::to_string(lo));
-  }
-  // Sequentialize a parallel copy {dst <- src}. A cycle of three or more
-  // moves goes through a free register from `temps` when there is one (k + 1
-  // moves); otherwise, and for two-move cycles, it is broken with xor swaps
-  // (three instructions per swap), which need no scratch register.
-  void parallelCopy(std::vector<std::pair<std::string, std::string>> moves,
-                    const std::vector<std::string> &temps = {}) {
-    auto dropTrivial = [&] {
-      moves.erase(std::remove_if(moves.begin(), moves.end(), [](auto &m) { return m.first == m.second; }),
-                  moves.end());
-    };
-    dropTrivial();
-    while (!moves.empty()) {
-      bool progress = false;
-      for (size_t i = 0; i < moves.size(); i++) {
-        const std::string &d = moves[i].first;
-        bool isSrc = false;
-        for (size_t j = 0; j < moves.size(); j++)
-          if (j != i && moves[j].second == d) isSrc = true;
-        if (isSrc) continue;
-        mov(d, moves[i].second);
-        moves.erase(moves.begin() + i);
-        progress = true;
-        break;
-      }
-      if (progress) continue;
-      // every remaining destination is also a source: cycles only
-      std::string d = moves[0].first, s = moves[0].second;
-      size_t len = 1;
-      for (std::string c = s; c != d && len <= moves.size(); len++)
-        for (auto &m : moves)
-          if (m.first == c) {
-            c = m.second;
-            break;
-          }
-      if (len >= 3 && !temps.empty()) {
-        mov(temps[0], d);              // d's old value moves aside; d is free
-        for (auto &m : moves)
-          if (m.second == d) m.second = temps[0];
-        continue;
-      }
-      text("xor " + d + ", " + d + ", " + s);
-      text("xor " + s + ", " + s + ", " + d);
-      text("xor " + d + ", " + d + ", " + s);
-      moves.erase(moves.begin());
-      for (auto &m : moves)          // old d now lives in s
-        if (m.second == d) m.second = s;
-      dropTrivial();
-    }
-  }
-};
-
-static std::string R(const Operand &o) {
+std::string R(const Operand &o) {
   switch (o.k) {
     case Operand::R: return "x" + std::to_string(o.r->color);
     case Operand::Phys: return regName(o.phys);
@@ -616,11 +541,11 @@ static std::string R(const Operand &o) {
     default: fatal(0, "internal: missing operand");
   }
 }
-static std::string R(Reg *r) { return "x" + std::to_string(r->color); }
+std::string R(Reg *r) { return "x" + std::to_string(r->color); }
 
-static std::string blockLabel(BasicBlock *b) { return b->fn->name + "__" + std::to_string(b->id); }
+std::string blockLabel(BasicBlock *b) { return b->fn->name + "__" + std::to_string(b->id); }
 
-static void emitInstr(Emitter &E, Instr *i, Instr *next) {
+void emitInstr(Emitter &E, Instr *i, Instr *next) {
   auto &a = i->a;
   std::string d = i->dst ? R(i->dst) : "";
   auto ri = [&](const char *rr, const char *ii) {   // reg-reg or reg-imm form
@@ -738,7 +663,7 @@ static void emitInstr(Emitter &E, Instr *i, Instr *next) {
 // emitted at the end of that predecessor. A predecessor with several
 // successors (a critical edge into a block with phis) gets a block of its own
 // on that edge, placed just before the phi block so it falls through.
-static void splitCriticalEdges(Function *f) {
+void splitCriticalEdges(Function *f) {
   for (BasicBlock *p : std::vector<BasicBlock *>(f->blocks)) {
     if (p->succs.size() < 2) continue;
     for (BasicBlock *s : std::vector<BasicBlock *>(p->succs)) {
@@ -849,6 +774,192 @@ static void emitFunction(Function *f, FILE *out) {
     line = B.curLine;
     body[b] = B.out;
   }
+  Emitter E;
+  E.label(f->name);
+  emitLayout(f, body, E, out, [&](Emitter &E, Instr *t) {
+    std::vector<std::pair<std::string, std::string>> moves;
+    for (size_t k = 0; k < t->a.size(); k++) moves.push_back({R(f->retRegs[k]), R(t->a[k])});
+    E.parallelCopy(moves);
+    E.text("ret");
+  });
+}
+
+// Lay out the blocks (empty jump-only blocks are skipped), emit the
+// terminators, relax out-of-range branches and print. E holds the function's
+// label (and any prologue); `ret` emits a Ret terminator.
+// ---------------------------------------------------------------------------
+// tail merging (cross-jumping), on the final assembly
+// ---------------------------------------------------------------------------
+// An instruction after which control never falls through: a return, or a
+// no-return intrinsic (gexit, gfault, halt, ...).
+static bool endsControl(const std::string &text) {
+  static std::set<std::string> stops;
+  if (stops.empty()) {
+    stops.insert("ret");
+    for (const IntrinsicDesc &d : spec::INTRINSICS)
+      if (d.noreturn) stops.insert(std::string(d.asmfmt).substr(0, std::string(d.asmfmt).find(' ')));
+  }
+  if (text.compare(0, 7, "jalr x0") == 0) return true;
+  return stops.count(text.substr(0, text.find(' '))) > 0;
+}
+static bool sameLine(const AsmLine &a, const AsmLine &b) {
+  return a.kind == b.kind && a.text == b.text && a.cond == b.cond && a.rs1 == b.rs1 && a.rs2 == b.rs2 &&
+         a.target == b.target;
+}
+
+// Registers are assigned, so identical instruction text is identical work.
+// Two blocks that end in the same instructions and then go to the same place
+// (the same jump target, the label they fall into, or the same return or
+// no-return instruction) keep one copy of those instructions: the other
+// block jumps into the middle of the first. Repeats until nothing merges.
+static void tailMerge(std::vector<AsmLine> &L, const std::string &fname) {
+  int fresh = 0;
+  for (bool changed = true; changed;) {
+    changed = false;
+    // segments: [begin, end) of the instructions after a label or a transfer,
+    // the transfer included; exit = where control goes next
+    struct Seg { size_t begin, end, body; std::string exit; bool fall; };
+    std::vector<Seg> segs;
+    size_t start = 0;
+    bool table = false;   // bx and its jump table are never touched
+    auto close = [&](size_t end, bool fall) {
+      if (end <= start) return;
+      Seg g{start, end, end, "", fall};
+      const AsmLine &last = L[end - 1];
+      if (fall) {
+        g.exit = end < L.size() && L[end].kind == AsmLine::Label ? "L:" + L[end].text : "";
+      } else if (last.kind == AsmLine::Jump) {
+        g.body = end - 1;
+        g.exit = "J:" + last.target;
+      } else {
+        g.body = end - 1;
+        g.exit = "T:" + last.text;
+      }
+      if (!table && !g.exit.empty()) segs.push_back(g);
+    };
+    for (size_t k = 0; k < L.size(); k++) {
+      const AsmLine &l = L[k];
+      if (l.kind == AsmLine::Label) {
+        close(k, true);
+        start = k + 1;
+        table = false;
+      } else if (l.kind == AsmLine::Text && l.text.compare(0, 3, "bx ") == 0) {
+        table = true;
+      } else if (l.kind == AsmLine::Jump || (l.kind == AsmLine::Text && endsControl(l.text))) {
+        close(k + 1, false);
+        start = k + 1;
+      }
+    }
+    close(L.size(), true);
+    // a fall-through segment into label X is the same exit as a jump to X
+    for (Seg &g : segs)
+      if (g.exit.compare(0, 2, "L:") == 0) g.exit = "J:" + g.exit.substr(2);
+    std::map<std::string, std::vector<size_t>> byExit;
+    for (size_t n = 0; n < segs.size(); n++) byExit[segs[n].exit].push_back(n);
+    for (auto &e : byExit) {
+      auto &v = e.second;
+      for (size_t x = 0; x < v.size() && !changed; x++)
+        for (size_t y = 0; y < v.size() && !changed; y++) {
+          if (x == y) continue;
+          Seg &keep = segs[v[x]], &other = segs[v[y]];
+          size_t n = 0;   // common suffix of the bodies
+          while (n < keep.body - keep.begin && n < other.body - other.begin &&
+                 sameLine(L[keep.body - 1 - n], L[other.body - 1 - n]))
+            n++;
+          // the other block loses n body lines (and its jump or terminal) and
+          // gains one jump; a falling-through one had no jump to lose
+          int saved = (int)n + (other.fall ? 0 : 1) - 1;
+          if (saved <= 0 || (keep.fall == false && other.fall && n < 2)) continue;
+          std::string lab = fname + ".tm" + std::to_string(fresh++);
+          AsmLine j;
+          j.kind = AsmLine::Jump;
+          j.target = lab;
+          j.line = L[other.body - n].line;
+          AsmLine lb;
+          lb.kind = AsmLine::Label;
+          lb.text = lab;
+          size_t at = keep.body - n;
+          // edit the later position first so the earlier indices stay valid
+          if (other.begin > at) {
+            L.erase(L.begin() + (other.body - n), L.begin() + other.end);
+            L.insert(L.begin() + (other.body - n), j);
+            L.insert(L.begin() + at, lb);
+          } else {
+            L.insert(L.begin() + at, lb);
+            L.erase(L.begin() + (other.body - n), L.begin() + other.end);
+            L.insert(L.begin() + (other.body - n), j);
+          }
+          changed = true;
+        }
+      if (changed) break;
+    }
+  }
+}
+
+// After tail merging: a branch or jump to a block that only jumps goes
+// straight to where it leads; a jump to the label right after it is
+// dropped; a block that is neither jumped to nor fallen into is deleted.
+static void threadJumps(std::vector<AsmLine> &L) {
+  for (bool changed = true; changed;) {
+    changed = false;
+    std::map<std::string, std::string> alias;   // label -> target of the jump it stands on
+    for (size_t k = 0; k < L.size(); k++) {
+      if (L[k].kind != AsmLine::Label) continue;
+      size_t m = k;
+      while (m < L.size() && L[m].kind == AsmLine::Label) m++;
+      if (m < L.size() && L[m].kind == AsmLine::Jump) alias[L[k].text] = L[m].target;
+    }
+    auto final = [&](std::string t) {
+      for (int n = 0; n < 100 && alias.count(t) && alias[t] != t; n++) t = alias[t];
+      return t;
+    };
+    std::set<std::string> used;
+    for (AsmLine &l : L)
+      if ((l.kind == AsmLine::Branch || l.kind == AsmLine::Jump) && !l.target.empty()) {
+        std::string t = final(l.target);
+        if (t != l.target) {
+          l.target = t;
+          changed = true;
+        }
+        used.insert(l.target);
+      }
+    std::vector<AsmLine> out;
+    bool reachable = true;   // can control fall into the next line?
+    bool inTable = false;
+    for (size_t k = 0; k < L.size(); k++) {
+      AsmLine &l = L[k];
+      if (l.kind == AsmLine::Label) {
+        if (used.count(l.text)) reachable = true;
+        inTable = false;
+        if (reachable) out.push_back(l);
+        else changed = true;   // the label of a dead block
+        continue;
+      }
+      if (!reachable && !inTable) {
+        changed = true;
+        continue;
+      }
+      if (l.kind == AsmLine::Jump && !inTable) {   // a jump to the very next label falls through
+        size_t m = k + 1;
+        bool next = false;
+        for (; m < L.size() && L[m].kind == AsmLine::Label; m++)
+          if (L[m].text == l.target) next = true;
+        if (next) {
+          changed = true;
+          continue;
+        }
+      }
+      out.push_back(l);
+      if (l.kind == AsmLine::Text && l.text.compare(0, 3, "bx ") == 0) inTable = true;
+      else if (!inTable && (l.kind == AsmLine::Jump || (l.kind == AsmLine::Text && endsControl(l.text))))
+        reachable = false;
+    }
+    L.swap(out);
+  }
+}
+
+void emitLayout(Function *f, std::map<BasicBlock *, std::vector<AsmLine>, BySeq> &body, Emitter &E, FILE *out,
+                const std::function<void(Emitter &, Instr *)> &ret) {
   // blocks that end up empty and only jump are not emitted; branches to
   // them go straight to where they lead
   auto skippable = [&](BasicBlock *b) {
@@ -862,8 +973,6 @@ static void emitFunction(Function *f, FILE *out) {
   for (BasicBlock *b : f->blocks)
     if (!skippable(b)) layout.push_back(b);
 
-  Emitter E;
-  E.label(f->name);
   for (size_t n = 0; n < layout.size(); n++) {
     BasicBlock *b = layout[n];
     BasicBlock *next = n + 1 < layout.size() ? layout[n + 1] : nullptr;
@@ -890,12 +999,7 @@ static void emitFunction(Function *f, FILE *out) {
         for (BasicBlock *s : t->targets) E.jump(blockLabel(final(s)));
         break;
       case Op::Ret:
-      {
-        std::vector<std::pair<std::string, std::string>> moves;
-        for (size_t k = 0; k < t->a.size(); k++) moves.push_back({R(f->retRegs[k]), R(t->a[k])});
-        E.parallelCopy(moves);
-        E.text("ret");
-      }
+        ret(E, t);
         break;
       case Op::Stop:
         break;
@@ -903,6 +1007,9 @@ static void emitFunction(Function *f, FILE *out) {
         fatal(t->line, "internal: bad terminator");
     }
   }
+
+  tailMerge(E.out, f->name);
+  threadJumps(E.out);
 
   // branch relaxation: a compare-and-branch reaches BR_LO..BR_HI bytes;
   // beyond that, branch around a jal on the inverted condition
