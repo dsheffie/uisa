@@ -34,8 +34,7 @@
 // the FPSR. Extended precision is double everywhere (user decision).
 //
 // Out of the slice (brk, a stop for the RTL's front end): the
-// transcendentals, FMOD / FREM, packed decimal, full-format index words, and
-// the forms q800sim answers with an F-line or illegal exception after
+// transcendentals, FMOD / FREM, packed decimal, and the forms q800sim answers with an F-line or illegal exception after
 // changing some state.
 
 #include "fpd_num.h"
@@ -43,7 +42,6 @@
 const u32 BRK_FP_UNIMPL = 30;    // a transcendental, FMOD / FREM (FP2)
 const u32 BRK_FP_PACKED = 31;    // packed decimal
 const u32 BRK_FP_GAP = 32;       // (unused since q800sim rounds FMOVEM.X loads to doubles)
-const u32 BRK_FP_FULLEXT = 33;   // a full-format index extension word
 const u32 BRK_FP_FORM = 34;      // a form q800sim raises an exception for with side effects
 
 const u32 FPSR_BSUN = 0x8000;
@@ -196,7 +194,6 @@ inline u32 extw(u32 e01, u32 e23, u32 off) {
 // brief-format index (Xn.W/L * scale + d8) from the extension word at off
 inline u32 briefIndex(u32 e01, u32 e23, u32 off) {
   u32 ext = extw(e01, e23, off);
-  if (ext & 0x100) __brk(BRK_FP_FULLEXT);
   u32 x = __rdg(ext >> 12);
   if (!(ext & 0x800)) x = (s16)x;
   return (x << ((ext >> 9) & 3)) + (s8)ext;
@@ -214,6 +211,14 @@ struct ea_t {
   u32 wb;
   u32 imm;
 };
+struct ea_res {
+  u32 addr;
+  u32 next_pc;
+};
+// ea.s (bitfield.c): here for the full-format index words
+extern ea_res ea_addr(u32 ea, u32 size, u32 ext_off)
+    asm("x20 x21 x22 -> x23 x4; reads x2 x3 x4; clobbers x16-x19 x24-x26; depth 3");
+
 inline ea_t ea_calc(u32 mode, u32 reg, u32 size, u32 off, u32 e01, u32 e23, u32 pc) {
   ea_t e;
   e.len = off;
@@ -222,6 +227,17 @@ inline ea_t ea_calc(u32 mode, u32 reg, u32 size, u32 off, u32 e01, u32 e23, u32 
   e.imm = 0;
   u32 step = size;
   if (reg == 7 && size == 1) step = 2;
+  if ((mode == 6 || (mode == 7 && reg == 3)) && (extw(e01, e23, off) & 0x100)) {
+    ea_res r = ea_addr((mode << 3) | reg, size, off);
+    e.a = r.addr;
+    // not r.next_pc: the entry's x4 has no index word for FScc.  Base and
+    // outer displacement: 2 a word, 3 a long
+    u32 x = extw(e01, e23, off);
+    e.len = off + 2;
+    if (x & 0x20) e.len += (x >> 3) & 2 ? 4 : 2;
+    if (x & 2) e.len += x & 1 ? 4 : 2;
+    return e;
+  }
   u32 an = __rdg(A0 + reg);
   switch (mode) {
     case 2: e.a = an; break;
@@ -804,6 +820,10 @@ entry void fpd_cc(void) {
     u32 d16 = e01 & 0xffff;
     u32 npc = pc + 6;
     u32 dn = __rdg(reg);
+    if (d16 & 1) {                                  // an odd target: as fpd_bcc's
+      __wrg(GPC, pc + 4 + (s16)d16);
+      __gexit();
+    }
     mark_used();
     fcond_bsun(fpsr, cc);
     if (!t) {
@@ -860,6 +880,10 @@ entry void fpd_bcc(void) {
   } else {
     d = (s16)(e01 >> 16);
     len = 4;
+  }
+  if (d & 1) {                                      // an odd target: address error, at the gexit
+    __wrg(GPC, pc + 2 + d);
+    __gexit();
   }
   u32 fpsr = __csrr(CSR_FPSR);
   u32 t = fcond(fpsr, cc);

@@ -633,12 +633,11 @@ Flow select_flow(uint16_t cur_op, uint16_t sr, uint32_t pc, Mem &mem) {
       f.xreg = G_D + ((e >> 12) & 7);
     }
   }
-  // MOVE SR,Dn and MOVE Dn,SR in supervisor state with M = 0; MOVE #imm,SR
-  // also needs M = 0 in the immediate, and picks by its S bit
+  // MOVE SR,Dn in supervisor state; MOVE #imm,SR with M = 0, in the immediate
+  // too, and picks by its S bit
   bool sup = (sr & 0x3000) == 0x2000;
   int sv = -1;
   if ((cur_op & 0xfff8) == 0x40c0 && (sr & 0x2000)) sv = 0;
-  if ((cur_op & 0xfff8) == 0x46c0 && sup) sv = 0;
   if (cur_op == 0x46fc && sup && mem.ifetch(pc + 2, 2, e) && !(e & 0x1000)) sv = e & 0x2000 ? 0 : 1;
   if (sv >= 0) pick(XSEL_INDEX[cur_op] * XSEL_NV + sv);
   // MULU.L / MULS.L: by extension bits 11:10 (signed, 64-bit result)

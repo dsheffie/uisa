@@ -19,7 +19,7 @@
 
 exception:
         call    exc_enter
-        andi    x5, gsr, 0x0700         ; keep the interrupt mask; T1 = T0 = 0
+        andi    x5, gsr, 0x1700         ; keep M and the interrupt mask; T1 = T0 = 0
         ori     gsr, x5, 0x2000         ; S = 1
         call    exc_vector
         addi    x5, x0, 2
@@ -31,6 +31,8 @@ exception:
         addi    x5, x0, 7
         b.eq    x1, x5, exc_fmt2
         addi    x5, x0, 9
+        b.eq    x1, x5, exc_fmt2
+        addi    x5, x0, 3               ; address error
         b.eq    x1, x5, exc_fmt2
         addi    a7, a7, -8              ; format 0: SR, PC, format/vector
         jal     x0, exc_frame
@@ -83,28 +85,44 @@ exc_frame:
         gexit
 
 ; Interrupt entry (spec entry point `interrupt`), taken at an instruction
-; boundary: x1 = level, x2 = vector. Format 0 frame with the next PC.
+; boundary: x1 = level, x2 = vector. Format 0 frame with the next PC.  With
+; M = 1 that frame goes on the master stack; M is cleared and a throwaway
+; copy (format 1, S set in its SR: RTE goes on to the master stack from it)
+; on the interrupt stack.
 interrupt:
         call    exc_enter
+        andi    x15, gsr, 0x1000        ; M
         slli    x5, x1, 8
         ori     gsr, x5, 0x2000         ; S = 1, T = 0, mask = level
         add     x1, x2, x0
         add     x2, gpc, x0
         call    exc_vector
         addi    a7, a7, -8
+        b.eq    x15, x0, exc_frame
+        st.16.gd x10, 0(a7)
+        srli    x5, x2, 16
+        st.16.gd x5, 2(a7)
+        st.16.gd x2, 4(a7)
+        st.16.gd x14, 6(a7)
+        csrw    msp, a7
+        csrr    a7, isp
+        addi    a7, a7, -8
+        ori     x10, x10, 0x2000
+        ori     x14, x14, 0x1000
         jal     x0, exc_frame
 
-; x10 = SR to stack; switch to the supervisor stack.
+; x10 = SR to stack; switch to the supervisor stack (M's).
 exc_enter:
         rdccr   x10
         or      x10, x10, gsr
-        andi    x5, gsr, 0x1000         ; M = 1 (master stack): not handled yet
-        b.eq    x5, x0, exc_m0
-        brk     7
-exc_m0:
         andi    x5, gsr, 0x2000
         b.ne    x5, x0, exc_enter_done
         csrw    usp, a7                 ; user -> supervisor stack
+        andi    x5, gsr, 0x1000
+        b.eq    x5, x0, exc_enter_isp
+        csrr    a7, msp
+        ret
+exc_enter_isp:
         csrr    a7, isp
 exc_enter_done:
         ret
@@ -148,13 +166,14 @@ line_a:
         gfault  10
 
 ; ---------------------------------------------------------------------------
-; RTE: formats 0, 2, 3, 4 and 7 (access error; restarts the instruction).
-; Format 1 (throwaway) frames and frames that continue a trace are not
-; handled yet.
+; RTE: formats 0, 1 (throwaway), 2, 3, 4 and 7 (access error; restarts the
+; instruction; with SSW.CT set, a trace exception follows).
 ; ---------------------------------------------------------------------------
 rte:
         andi    x9, gsr, 0x2000
-        b.eq    x9, x0, privilege
+        b.ne    x9, x0, rte_frame
+        gfault  8
+rte_frame:
         ld.16u.gd x10, 0(a7)            ; SR
         ld.16u.gd x20, 2(a7)            ; PC, as two words (set_sr uses x11-x15)
         ld.16u.gd x5, 4(a7)
@@ -162,6 +181,9 @@ rte:
         or      x20, x20, x5
         ld.16u.gd x12, 6(a7)            ; format / vector offset
         srli    x13, x12, 12
+        andi    x6, x20, 1
+        b.ne    x6, x0, rte_odd
+rte_fmt:
         b.eq    x13, x0, rte_8
         addi    x6, x0, 2
         b.eq    x13, x6, rte_12
@@ -174,8 +196,39 @@ rte:
         addi    x6, x0, 1
         b.eq    x13, x6, rte_fmt1
         gfault  14                      ; format error
+; An odd pc: an address error, taken at the gexit with nothing done (but a
+; format error goes first, and a throwaway frame's pc is not used).
+rte_odd:
+        addi    x6, x0, 1
+        b.eq    x13, x6, rte_fmt
+        addi    x6, x0, 7
+        b.eq    x13, x6, rte_odd_go
+        addi    x6, x0, 5
+        b.geu   x13, x6, rte_fmt
+rte_odd_go:
+        add     gpc, x20, x0
+        gexit
+; A throwaway frame: pop it, load its SR and go on with the frame on the stack
+; that SR selects.  Its words are read first (x9 = its address): a fault there
+; must find A7 and SR unchanged.
 rte_fmt1:
-        brk     8                       ; throwaway frame: not handled yet
+        addi    x9, a7, 8               ; the same stack
+        xor     x13, x10, gsr
+        andi    x13, x13, 0x3000
+        b.eq    x13, x0, rte_fmt1_read
+        csrr    x9, usp
+        andi    x13, x10, 0x2000
+        b.eq    x13, x0, rte_fmt1_read
+        csrr    x9, msp
+        andi    x13, x10, 0x1000
+        b.ne    x13, x0, rte_fmt1_read
+        csrr    x9, isp
+rte_fmt1_read:
+        ld.16u.gd x5, 0(x9)
+        ld.16u.gd x5, 6(x9)
+        addi    a7, a7, 8
+        call    set_sr
+        jal     x0, rte_frame
 rte_8:
         addi    a7, a7, 8
         jal     x0, rte_done
@@ -187,11 +240,17 @@ rte_16:
         jal     x0, rte_done
 rte_fmt7:
         ld.16u.gd x14, 12(a7)           ; SSW
-        andi    x14, x14, 0x2000        ; CT (continue a trace): not handled yet
-        b.eq    x14, x0, rte_fmt7_pop
-        brk     9
-rte_fmt7_pop:                           ; CM (MOVEM continuation) restarts the MOVEM
+        andi    x14, x14, 0x2000        ; CT: continue a trace
+        b.ne    x14, x0, rte_ct
+        addi    a7, a7, 60              ; CM (MOVEM continuation) restarts the MOVEM
+        jal     x0, rte_done
+rte_ct:
+        ld.32.gd x3, 8(a7)              ; EA: the traced instruction (read before the pop)
         addi    a7, a7, 60
+        call    set_sr
+        addi    x1, x0, 9               ; not a gfault: x3 is the frame's, not this RTE's
+        add     x2, x20, x0
+        jal     x0, exception
 rte_done:
         call    set_sr                  ; after the pop: may switch to the user stack
         add     gpc, x20, x0

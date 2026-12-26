@@ -104,32 +104,42 @@ src_dn:
         zext16  x10, x10
         ret
 
-; Load SR from x10: flags, system byte, and switch stacks if S changes.
+; Load SR from x10: flags, system byte, and switch stacks if S or M changes
+; (the active A7 is USP, or ISP / MSP by M with S set).
 set_sr:
         wrccr   x10
         lui     x12, 0xf
         ori     x12, x12, 0x700         ; T1 T0 S M - I2 I1 I0
         and     x11, x10, x12
         xor     x13, x11, gsr
-        andi    x13, x13, 0x1000        ; changing M: not handled yet
-        b.ne    x13, x0, set_sr_m
-        andi    x15, gsr, 0x1000        ; M = 1 (master stack): not handled yet
-        b.ne    x15, x0, set_sr_m
-        andi    x13, gsr, 0x2000        ; old S
-        andi    x14, x11, 0x2000        ; new S
-        b.eq    x13, x14, set_sr_done
-        b.eq    x14, x0, set_sr_user
-        csrw    usp, a7                 ; user -> supervisor
+        andi    x13, x13, 0x3000
+        b.eq    x13, x0, set_sr_done
+        andi    x13, gsr, 0x2000        ; A7 to the old stack's pointer
+        b.eq    x13, x0, set_sr_from_usp
+        andi    x13, gsr, 0x1000
+        b.eq    x13, x0, set_sr_from_isp
+        csrw    msp, a7
+        jal     x0, set_sr_load
+set_sr_from_isp:
+        csrw    isp, a7
+        jal     x0, set_sr_load
+set_sr_from_usp:
+        csrw    usp, a7
+set_sr_load:                            ; and the new one's to A7
+        andi    x13, x11, 0x2000
+        b.eq    x13, x0, set_sr_to_usp
+        andi    x13, x11, 0x1000
+        b.eq    x13, x0, set_sr_to_isp
+        csrr    a7, msp
+        jal     x0, set_sr_done
+set_sr_to_isp:
         csrr    a7, isp
         jal     x0, set_sr_done
-set_sr_user:
-        csrw    isp, a7                 ; supervisor -> user
+set_sr_to_usp:
         csrr    a7, usp
 set_sr_done:
         add     gsr, x11, x0
         ret
-set_sr_m:
-        brk     10
 
 ; ---------------------------------------------------------------------------
 ; ORI / ANDI / EORI #imm to CCR (byte) or SR (word, privileged)
@@ -181,8 +191,16 @@ movec:
         srli    x10, x2, 16             ; extension word
         srli    x8, x10, 12             ; general register: 0-7 Dn, 8-15 An
         andi    x9, x10, 0xfff          ; control register code
-        andi    x5, x1, 1
-        b.ne    x5, x0, movec_to
+        andi    x5, x9, 0x7f8           ; codes 000-007 and 800-807 but 802
+        b.ne    x5, x0, illegal         ; (here: a gfault may not leave a call)
+        srli    x5, x9, 8
+        andi    x5, x5, 8
+        andi    x6, x9, 7
+        or      x5, x5, x6
+        addi    x6, x0, 10
+        b.eq    x5, x6, illegal
+        andi    x6, x1, 1
+        b.ne    x6, x0, movec_to
         call    ctl_read
         wrg     x8, x11
         jal     x0, exit
@@ -191,14 +209,8 @@ movec_to:
         call    ctl_write
         jal     x0, exit
 
-; x11 = control register x9. Codes 000-007 and 800-807 index a 16-way table.
+; x11 = control register x5: bit 11 of its code, then bits 2:0.
 ctl_read:
-        andi    x5, x9, 0x7f8
-        b.ne    x5, x0, illegal
-        srli    x5, x9, 8
-        andi    x5, x5, 8
-        andi    x6, x9, 7
-        or      x5, x5, x6
         bx      x5, 0, 4
         jal     x0, rd_sfc
         jal     x0, rd_dfc
@@ -210,7 +222,7 @@ ctl_read:
         jal     x0, rd_dtt1
         jal     x0, rd_usp
         jal     x0, rd_vbr
-        jal     x0, illegal
+        brk     1                       ; 802: movec
         jal     x0, rd_msp
         jal     x0, rd_isp
         jal     x0, rd_mmusr
@@ -269,14 +281,8 @@ rd_srp:
         csrr    x11, srp
         ret
 
-; control register x9 = x11
+; control register x5 = x11
 ctl_write:
-        andi    x5, x9, 0x7f8
-        b.ne    x5, x0, illegal
-        srli    x5, x9, 8
-        andi    x5, x5, 8
-        andi    x6, x9, 7
-        or      x5, x5, x6
         bx      x5, 0, 4
         jal     x0, wr_sfc
         jal     x0, wr_dfc
@@ -288,7 +294,7 @@ ctl_write:
         jal     x0, wr_dtt1
         jal     x0, wr_usp
         jal     x0, wr_vbr
-        jal     x0, illegal
+        brk     1                       ; 802: movec
         jal     x0, wr_msp
         jal     x0, wr_isp
         jal     x0, wr_mmusr

@@ -195,7 +195,7 @@ cas2_w_dc:
 ; ---------------------------------------------------------------------------
 cache:
         andi    x9, gsr, 0x2000
-        b.eq    x9, x0, privilege
+        b.eq    x9, x0, mmu_privilege
         andi    x8, x1, 7
         addi    x8, x8, 8
         rdg     x6, x8                  ; address
@@ -295,7 +295,7 @@ line_f:
 ; ---------------------------------------------------------------------------
 pflush:
         andi    x9, gsr, 0x2000
-        b.eq    x9, x0, privilege
+        b.eq    x9, x0, mmu_privilege
         andi    x8, x1, 7
         addi    x8, x8, 8
         rdg     x6, x8
@@ -323,7 +323,7 @@ pflushan:
 ; ---------------------------------------------------------------------------
 ptest_insn:
         andi    x9, gsr, 0x2000
-        b.eq    x9, x0, privilege
+        b.eq    x9, x0, mmu_privilege
         andi    x8, x1, 7
         addi    x8, x8, 8
         rdg     x6, x8
@@ -337,3 +337,5 @@ ptest_done:
         csrw    mmusr, x7
         jal     x0, exit
 
+mmu_privilege:
+        gfault  8

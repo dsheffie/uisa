@@ -290,6 +290,9 @@ class Expander:
                 dst_mem = (base, disp)
                 if spec.get("dst") in ("rmw", "read"):
                     uops.append(self.load(size, D, base, disp))
+            elif dst[0] == "#imm":               # BTST Dn,#imm
+                D = self.t["t1"]
+                uops.append("addi %s, x0, {imm.%s@%d}" % (D, size, lay["dst"]))
             else:
                 D = val
         if S is not None:
@@ -390,16 +393,14 @@ class Expander:
         return out
 
     def sr_variants(self, op):
-        """Supervisor-state (M = 0) flows for MOVE SR,Dn (40c0-40c7), MOVE Dn,SR
-        (46c0-46c7) and MOVE #imm,SR (46fc: [S stays 1, S goes to 0])."""
+        """Supervisor-state (M = 0) flows for MOVE SR,Dn (40c0-40c7) and
+        MOVE #imm,SR (46fc: [S stays 1, S goes to 0])."""
         sr = self.f["sr"]
         b = {"{T}": self.t["t4"], "{Dn}": "d%d" % (op & 7)}
         def fl(key):
             return Flow("pla", [self.subst(x, b) for x in sr[key]])
         if op & 0xFFF8 == 0x40C0:
             return [fl("from_sr")]
-        if op & 0xFFF8 == 0x46C0:
-            return [fl("to_sr")]
         if op == 0x46FC:
             return [fl("imm"), fl("imm_user")]
         return None

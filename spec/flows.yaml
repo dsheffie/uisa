@@ -174,6 +174,7 @@ ops:
     dst: read
     imm_reg32: ["btsti.32 {D}, {imm}"]
     reg32: ["btst.32 {D}, {S}"]
+    reg: ["btst.8 {D}, {S}"]              # BTST Dn,#imm
     imm_mem: ["btsti.8 {D}, {imm}"]
     mem: ["btst.8 {D}, {S}"]
   BCHG: {src: read, dst: rmw, g: bchg, template: bitop}
@@ -368,18 +369,14 @@ movec:
   active_read: ["add {Rn}, a7, x0"]
   active_write: ["add a7, {Rn}, x0"]
 
-# MOVE SR,Dn / MOVE Dn,SR / MOVE #imm,SR in supervisor state with M = 0
-# (known at decode, as for MOVEC; otherwise millicode). MOVE Dn,SR may leave
-# supervisor state, so its flow switches stacks without branches: with
-# S' = the new S bit, ISP' = S' ? ISP : A7 and A7' = S' ? A7 : USP. For
-# MOVE #imm,SR the front end sees the new S bit and picks `imm` (S stays 1)
-# or `imm_user` (S goes to 0); an immediate with M = 1 stays in millicode.
+# MOVE SR,Dn / MOVE #imm,SR in supervisor state with M = 0 (known at decode,
+# as for MOVEC; otherwise millicode). For MOVE #imm,SR the front end sees the
+# new S bit and picks `imm` (S stays 1) or `imm_user` (S goes to 0); an
+# immediate with M = 1 stays in millicode. MOVE Dn,SR is always millicode: the
+# new S and M, which pick the stack pointer, are not known at decode.
 # {Dn} is the data register in opword bits 2:0, {T} scratch.
 sr:
   from_sr: ["rdccr {T}", "or {T}, {T}, gsr", "mrg16 {Dn}, {Dn}, {T}"]
-  to_sr: ["andi x28, {Dn}, 0x2000", "csrr x29, isp", "czeqz x29, x29, x28", "cznez x30, a7, x28",
-          "or x29, x29, x30", "csrr x31, usp", "cznez x31, x31, x28", "czeqz a7, a7, x28", "or a7, a7, x31",
-          "csrw isp, x29", "wrccr {Dn}", "andi gsr, {Dn}, 0xf700"]
   imm: ["addi {T}, x0, {imm.W@2}", "wrccr {T}", "andi gsr, {T}, 0xf700"]
   imm_user: ["addi {T}, x0, {imm.W@2}", "wrccr {T}", "andi gsr, {T}, 0xf700", "csrw isp, a7", "csrr a7, usp"]
 

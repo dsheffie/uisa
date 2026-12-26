@@ -5,6 +5,11 @@
 ; DBcc Dn,<disp> (DBF is a PLA flow)
 ; ---------------------------------------------------------------------------
 dbcc:
+        srli    x14, x2, 16
+        sext16  x14, x14
+        addi    x14, x14, 2
+        andi    x5, x14, 1              ; an odd target: an address error, at
+        b.ne    x5, x0, dbcc_go         ;   the gexit, whatever the condition
         srli    x5, x1, 8
         andi    x5, x5, 15
         call    cond_eval
@@ -19,9 +24,7 @@ dbcc:
         slli    x13, x13, 16
         addi    x13, x13, -1            ; 0xffff
         b.eq    x12, x13, exit          ; count expired
-        srli    x14, x2, 16
-        sext16  x14, x14
-        addi    x14, x14, 2
+dbcc_go:
         add     gpc, gpc, x14
         gexit
 
