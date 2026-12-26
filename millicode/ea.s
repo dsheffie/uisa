@@ -39,6 +39,7 @@ get_ext_mem:
         ret
 
 ea_addr:
+ea_only:                                ; (fpd.c: a caller that does not use x4)
         add     x26, x0, x0
         andi    x25, x20, 7
         addi    x25, x25, 8             ; An index for modes 2-6

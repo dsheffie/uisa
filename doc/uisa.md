@@ -209,11 +209,12 @@ FMOVE.X / FMOVEM.X (`millicode/fpd_num.h`, q800sim's `to_d` / `from_d`
 exactly). `millicode/fpd.c` implements FPU-gen, FScc / FDBcc / FTRAPcc,
 FBcc, FSAVE and FRESTORE on them (see its header): NaN operands are handled
 in software before any FP op runs, as q800sim does before calling
-SoftFloat. The transcendentals, FMOD / FREM and packed decimal are not
-there yet (`brk 30` / `brk 31`). Extended precision is double everywhere:
+SoftFloat. The transcendentals, FMOD / FREM, FSINCOS and packed decimal
+trap to the operating system's software, as on a 68040 (vectors 11 and 55,
+FSAVE's frames for them). Extended precision is double everywhere:
 every load of an extended value is rounded to a double (FMOVE.X to nearest,
 FMOVEM.X with the FPCR's rounding mode, as q800sim). CSRs `fpcr fpsr fpiar` are the 68881's registers; `fpused` is the
-FSAVE frame state (null until the FPU is used).
+FSAVE frame state (null until the FPU is used; what a trap left for it).
 
 The model (`model/uisa_machine.cc` `fpop`) computes the FP ops with the
 host's arithmetic and fenv, the NaN rules applied explicitly; its flags are
@@ -228,10 +229,9 @@ engine and the shadow leave coprocessor-1 instructions to the host.
 - Whether the 68040 table walk is hardware (from the rv64core/superdupersparc
   walker) or a millicode TLB refill using `probe` and a TLB-write operation
   not yet defined here.
-- The FP extension's next step (majors 49-52 stay reserved): the
-  transcendentals and FMOD / FREM in millicode, with q800sim calling the same
-  C code. Extended precision stays double (decided 2026-11-20: no floatx80
-  soft-float). The double-precision ops are in (*Floating point*).
+- The FP extension's majors 49-52 stay reserved. Extended precision stays
+  double (decided 2026-11-20: no floatx80 soft-float). Exceptions the FPCR
+  enables (vectors 48-54) are not taken yet.
 - Exact N and V results of the BCD ops, which the 68040 leaves undefined;
   match the reference model (Previous) once co-simulation runs.
 - Whether 16-bit displacements in the PLA's uops need a matching millicode
@@ -878,7 +878,7 @@ Syntax: `ld.32.gd rd, disp(rs1)`; stores take the data register in the rd positi
 | 0x21 | `fpsr` | `0x0ffffff8` | 68881 FPSR: condition codes 27:24, quotient 23:16, exception status 15:8, accrued exceptions 7:3. |
 | 0x22 | `fpiar` | all | 68881 FPIAR: the address of the last FP instruction that set it. |
 | 0x23 | `fflags` | `0x0000001f` | IEEE exceptions accrued by the FP ops: NV 4, DZ 3, OF 2, UF 1, NX 0. Every FP arithmetic or conversion op ORs in what it raises; a read sees every older FP op's flags (an implementation orders it after them). |
-| 0x24 | `fpused` | `0x00000001` | Bit 0: the FPU has been used since its last reset (68040 FSAVE: an idle frame; clear: a null frame). Not 68k-visible. |
+| 0x24 | `fpused` | `0x0000000f` | Bit 0: the FPU has been used since its last reset (68040 FSAVE: an idle frame; clear: a null frame). Bits 3:1: what the next FSAVE reports, cleared by the next FP instruction: 1 an unimplemented operation, 2 an unsupported data type, 3 its source is packed decimal. Not 68k-visible. |
 | 0x25 | `rsto` | `0x00000001` | Bit 0 drives the processor's reset output (68040 RSTO, asserted while 1). The RESET instruction's millicode holds it for at least 512 cycles; nothing in the processor is reset by it. |
 | 0x40 | `mstatus` | all | Micro-engine status: pending interrupt level, trace pending, locked-sequence active. |
 | 0x41 | `fault_addr` | all | Guest access fault: faulting address (68040 frame FA and WB3A). |

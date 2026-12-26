@@ -917,7 +917,7 @@ csrs:
   - {num: 0x21, name: fpsr,  wmask: 0x0ffffff8, desc: "68881 FPSR: condition codes 27:24, quotient 23:16, exception status 15:8, accrued exceptions 7:3."}
   - {num: 0x22, name: fpiar, desc: "68881 FPIAR: the address of the last FP instruction that set it."}
   - {num: 0x23, name: fflags, wmask: 0x0000001f, desc: "IEEE exceptions accrued by the FP ops: NV 4, DZ 3, OF 2, UF 1, NX 0. Every FP arithmetic or conversion op ORs in what it raises; a read sees every older FP op's flags (an implementation orders it after them)."}
-  - {num: 0x24, name: fpused, wmask: 0x00000001, desc: "Bit 0: the FPU has been used since its last reset (68040 FSAVE: an idle frame; clear: a null frame). Not 68k-visible."}
+  - {num: 0x24, name: fpused, wmask: 0x0000000f, desc: "Bit 0: the FPU has been used since its last reset (68040 FSAVE: an idle frame; clear: a null frame). Bits 3:1: what the next FSAVE reports, cleared by the next FP instruction: 1 an unimplemented operation, 2 an unsupported data type, 3 its source is packed decimal. Not 68k-visible."}
   - {num: 0x25, name: rsto, wmask: 0x00000001, desc: "Bit 0 drives the processor's reset output (68040 RSTO, asserted while 1). The RESET instruction's millicode holds it for at least 512 cycles; nothing in the processor is reset by it."}
   - {num: 0x40, name: mstatus,      desc: "Micro-engine status: pending interrupt level, trace pending, locked-sequence active."}
   - {num: 0x41, name: fault_addr,   desc: "Guest access fault: faulting address (68040 frame FA and WB3A)."}

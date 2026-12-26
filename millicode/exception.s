@@ -18,6 +18,8 @@
 ; longword access (superdupersparc's core does).
 
 exception:
+        srli    x5, x1, 7
+        b.ne    x5, x0, exc_fp
         call    exc_enter
         andi    x5, gsr, 0x1700         ; keep M and the interrupt mask; T1 = T0 = 0
         ori     gsr, x5, 0x2000         ; S = 1
@@ -43,6 +45,20 @@ exc_fmt2:
         st.16.gd x3, 10(a7)
         ori     x14, x14, 0x2000        ; format 2
         jal     x0, exc_frame
+; 128 + 11 (an unimplemented FP operation, format 2) and 128 + 55 (packed
+; decimal to memory, format 3) from fpd.c: the frame's address is the
+; operand's, in f14's low half.
+exc_fp:
+        andi    x1, x1, 0x7f
+        call    exc_enter
+        andi    x5, gsr, 0x1700
+        ori     gsr, x5, 0x2000
+        call    exc_vector
+        srli    x5, x1, 5               ; 1 for 55
+        slli    x5, x5, 12
+        or      x14, x14, x5
+        fgetlo  x3, f14
+        jal     x0, exc_fmt2
 ; Format 7 (access error), 30 words, from the fault CSRs.
 exc_fmt7:
         addi    a7, a7, -60

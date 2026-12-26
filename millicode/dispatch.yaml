@@ -50,4 +50,4 @@ handlers:
   "FScc/FDBcc/FTRAPcc": fpd_cc
   FBcc: fpd_bcc
   FSAVE: fpd_save
-  FRESTORE: fpd_restore
+  FRESTORE: fpd_gen

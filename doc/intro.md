@@ -209,11 +209,12 @@ FMOVE.X / FMOVEM.X (`millicode/fpd_num.h`, q800sim's `to_d` / `from_d`
 exactly). `millicode/fpd.c` implements FPU-gen, FScc / FDBcc / FTRAPcc,
 FBcc, FSAVE and FRESTORE on them (see its header): NaN operands are handled
 in software before any FP op runs, as q800sim does before calling
-SoftFloat. The transcendentals, FMOD / FREM and packed decimal are not
-there yet (`brk 30` / `brk 31`). Extended precision is double everywhere:
+SoftFloat. The transcendentals, FMOD / FREM, FSINCOS and packed decimal
+trap to the operating system's software, as on a 68040 (vectors 11 and 55,
+FSAVE's frames for them). Extended precision is double everywhere:
 every load of an extended value is rounded to a double (FMOVE.X to nearest,
 FMOVEM.X with the FPCR's rounding mode, as q800sim). CSRs `fpcr fpsr fpiar` are the 68881's registers; `fpused` is the
-FSAVE frame state (null until the FPU is used).
+FSAVE frame state (null until the FPU is used; what a trap left for it).
 
 The model (`model/uisa_machine.cc` `fpop`) computes the FP ops with the
 host's arithmetic and fenv, the NaN rules applied explicitly; its flags are
@@ -228,10 +229,9 @@ engine and the shadow leave coprocessor-1 instructions to the host.
 - Whether the 68040 table walk is hardware (from the rv64core/superdupersparc
   walker) or a millicode TLB refill using `probe` and a TLB-write operation
   not yet defined here.
-- The FP extension's next step (majors 49-52 stay reserved): the
-  transcendentals and FMOD / FREM in millicode, with q800sim calling the same
-  C code. Extended precision stays double (decided 2026-11-20: no floatx80
-  soft-float). The double-precision ops are in (*Floating point*).
+- The FP extension's majors 49-52 stay reserved. Extended precision stays
+  double (decided 2026-11-20: no floatx80 soft-float). Exceptions the FPCR
+  enables (vectors 48-54) are not taken yet.
 - Exact N and V results of the BCD ops, which the 68040 leaves undefined;
   match the reference model (Previous) once co-simulation runs.
 - Whether 16-bit displacements in the PLA's uops need a matching millicode
