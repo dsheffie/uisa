@@ -1,5 +1,6 @@
 // Drives the shadow model with hand-built instructions (pre-state, access
 // log, post-state), as the host emulator would.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -8,6 +9,7 @@
 #define BF_FULL_OK true   // millicode/bitfield.c handles full-format index words
 #endif
 #include "uisa_shadow.h"
+#include "ref68k.hh"
 
 static int fails = 0;
 
@@ -41,7 +43,7 @@ static void run(Insn &t) {
   }
 }
 
-// ---- randomized checks against C references of Previous's 68040 semantics ----
+// ---- randomized checks against C references (ref_divl, ref68k.hh) ----
 static uint32_t rng_state = 12345;
 static uint32_t rnd() { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 17; rng_state ^= rng_state << 5; return rng_state; }
 static uint32_t rnd_val() {   // bias towards small, large and boundary values
@@ -99,23 +101,6 @@ static bool ref_divl(uisa_m68k_state &st, uint32_t src, uint16_t extra) {
   return true;
 }
 
-// 40-bit big-endian view of up to 5 bytes for memory bit fields
-static uint32_t ref_bf_insert_flags(uint32_t field, int width, uint16_t &ccr) {
-  ccr &= 0x10;
-  if (field == 0) ccr |= 4;
-  if (field & (1u << (width - 1))) ccr |= 8;
-  return field;
-}
-static uint32_t ref_bf_new(int kind, uint32_t old, uint32_t ins, int width) {
-  uint32_t m = 0xffffffffu >> (32 - width);
-  switch (kind) {
-  case 2: return old ^ m;
-  case 4: return 0;
-  case 6: return m;
-  default: return ins & m;
-  }
-}
-
 static int random_divl(int n) {
   int bad = 0;
   for (int i = 0; i < n; i++) {
@@ -151,29 +136,8 @@ static int random_divw(int n) {
     pre.r[15] = 0x8000;
     if ((pre.r[sreg] & 0xffff) == 0) pre.r[sreg] |= 3;
     uisa_m68k_state post = pre;
-    uint32_t dst = pre.r[dreg];
-    uint16_t src = pre.r[sreg] & 0xffff, ccr = pre.sr & 0x1f;
-    bool ovf;
-    uint32_t newv = 0;
-    if (!sgn) {
-      uint32_t q = dst / src, rm = dst % src;
-      ovf = q > 0xffff;
-      newv = (q & 0xffff) | (rm << 16);
-    } else if (dst == 0x80000000u && (int16_t)src == -1) {
-      ovf = true;
-    } else {
-      int32_t q = (int32_t)dst / (int16_t)src;
-      uint16_t rm = (uint16_t)((int32_t)dst % (int16_t)src);
-      ovf = (q & 0xffff8000) != 0 && (q & 0xffff8000) != (int32_t)0xffff8000;
-      newv = ((uint32_t)q & 0xffff) | ((uint32_t)rm << 16);
-    }
-    if (ovf) ccr = (ccr & ~1) | 2;
-    else {
-      ccr &= 0x10;
-      if ((newv & 0xffff) == 0) ccr |= 4;
-      if (newv & 0x8000) ccr |= 8;
-      post.r[dreg] = newv;
-    }
+    uint16_t ccr = pre.sr & 0x1f;
+    post.r[dreg] = ref_divw(sgn, pre.r[dreg], pre.r[sreg] & 0xffff, &ccr);
     post.sr = (post.sr & 0xff00) | ccr;
     post.pc = 0x2202;
     uint64_t before = uisa_shadow_count(op, 0);
@@ -200,41 +164,36 @@ static int random_bfwrite(int n) {
     pre.r[8] = 0x10000;
     pre.r[15] = 0x8000;
     uisa_m68k_state post = pre;
-    int32_t offset = (ext & 0x800) ? (int32_t)pre.r[(ext >> 6) & 7] : (ext >> 6) & 31;
-    int width = ((((ext & 0x20) ? pre.r[ext & 7] : ext) - 1) & 31) + 1;
-    uint16_t ccr = pre.sr & 0x1f;
+    const ref_bitfield bf = ref_bf_decode(ext, pre.r);
+    const ref_bf_op bop = static_cast<ref_bf_op>(kind);
     uint32_t ins = pre.r[(ext >> 12) & 7];
+    uint16_t ccr = pre.sr & 0x1f;
     uint8_t bytes[5] = {0};
     uint32_t addr = 0;
     int nb = 0;
     if (!mem) {
-      uint32_t v = pre.r[dreg];
-      int o = offset & 31;
-      uint32_t t = o ? (v << o) | (v >> (32 - o)) : v;
-      uint32_t old = t >> (32 - width);
-      ref_bf_insert_flags(kind == 7 ? ins & (0xffffffffu >> (32 - width)) : old, width, ccr);
-      uint32_t nf = ref_bf_new(kind, old, ins, width);
-      uint32_t keep = width == 32 ? 0 : t & ((1u << (32 - width)) - 1);
-      t = keep | (width == 32 ? nf : nf << (32 - width));
-      post.r[dreg] = o ? (t >> o) | (t << (32 - o)) : t;
+      const uint32_t old = ref_bf_get_reg(pre.r[dreg], bf.offset, bf.width);
+      const ref_bf_result res = ref_bf_eval(bop, old, bf.width, bf.offset, ins, ccr);
+      ccr = res.ccr;
+      post.r[dreg] = ref_bf_put_reg(pre.r[dreg], bf.offset, bf.width, res.field);
     } else {
-      addr = pre.r[8] + (offset >> 3);
-      int bo = offset & 7;
-      nb = (bo + width + 7) >> 3;
-      uint64_t v = 0;
-      for (int b = 0; b < 5; b++) { bytes[b] = (uint8_t)rnd(); v = (v << 8) | bytes[b]; }
-      int sh = 40 - bo - width;
-      uint64_t m = ((1ull << width) - 1) << sh;
-      uint32_t old = (uint32_t)((v & m) >> sh);
-      ref_bf_insert_flags(kind == 7 ? ins & (0xffffffffu >> (32 - width)) : old, width, ccr);
-      uint64_t nv = (v & ~m) | ((uint64_t)ref_bf_new(kind, old, ins, width) << sh);
+      // floor division by 8: offsets may be negative
+      const int bit = bf.offset & 7;
+      addr = pre.r[8] + static_cast<uint32_t>((bf.offset - bit) / 8);
+      nb = (bit + bf.width + 7) / 8;
+      for (int b = 0; b < 5; b++) bytes[b] = (uint8_t)rnd();
+      uint8_t after[5];
+      std::copy(bytes, bytes + 5, after);
+      const ref_bf_result res = ref_bf_eval(bop, ref_bf_get_mem(bytes, bit, bf.width), bf.width, bf.offset, ins, ccr);
+      ccr = res.ccr;
+      ref_bf_put_mem(after, bit, bf.width, res.field);
       uint64_t before = uisa_shadow_count(op, 0);
       post.sr = (post.sr & 0xff00) | ccr;
       post.pc = 0x2104;
       uisa_shadow_pre(op, &pre);
       uisa_shadow_log(UISA_LOG_IFETCH, 0x2102, 2, ext);
       for (int b = 0; b < nb; b++) uisa_shadow_log(UISA_LOG_READ, addr + b, 1, bytes[b]);
-      for (int b = 0; b < nb; b++) uisa_shadow_log(UISA_LOG_WRITE, addr + b, 1, (uint32_t)(nv >> (32 - 8 * b)) & 0xff);
+      for (int b = 0; b < nb; b++) uisa_shadow_log(UISA_LOG_WRITE, addr + b, 1, after[b]);
       uisa_shadow_post(&post);
       if (uisa_shadow_count(op, 0) != before + 1 && bad++ < 5) ref_fail("random bf (mem)", op, ext, 0);
       continue;
@@ -270,8 +229,7 @@ static int random_bfread(int n, bool full_ok) {
     if (form && (ext & 0x800)) pre.r[oreg] = (uint32_t)((int32_t)(rnd() % 200) - 100);
     for (int r = 8; r < 15; r++) pre.r[r] = 0x10000 + 0x1000 * (r - 8);
     pre.r[15] = 0x8000;
-    int32_t offset = (ext & 0x800) ? (int32_t)pre.r[(ext >> 6) & 7] : (ext >> 6) & 31;
-    int width = ((((ext & 0x20) ? pre.r[ext & 7] : ext) - 1) & 31) + 1;
+    const ref_bitfield bf = ref_bf_decode(ext, pre.r);
     std::vector<std::pair<uint32_t, uint32_t>> words;   // extension words after the bitfield word
     uint32_t addr = 0;
     int xr = rnd() % 8;                                // index register: D0-D7
@@ -299,35 +257,23 @@ static int random_bfread(int n, bool full_ok) {
       break;
     }
     }
-    uint32_t field;                  // left-justified
+    uint32_t field;
     uint8_t bytes[5];
     int nb = 0;
     if (!form) {
-      int o = offset & 31;
-      uint32_t v = pre.r[dreg];
-      field = o ? (v << o) | (v >> (32 - o)) : v;
+      field = ref_bf_get_reg(pre.r[dreg], bf.offset, bf.width);
     } else {
-      addr += offset >> 3;
-      int bo = offset & 7;
-      nb = (bo + width + 7) >> 3;
-      uint64_t v = 0;
-      for (int b = 0; b < 5; b++) { bytes[b] = (uint8_t)rnd(); v = (v << 8) | bytes[b]; }
-      field = (uint32_t)(v >> (8 - bo));
+      const int bit = bf.offset & 7;     // floor division by 8: offsets may be negative
+      addr += static_cast<uint32_t>((bf.offset - bit) / 8);
+      nb = (bit + bf.width + 7) / 8;
+      for (int b = 0; b < 5; b++) bytes[b] = (uint8_t)rnd();
+      field = ref_bf_get_mem(bytes, bit, bf.width);
     }
-    uint32_t val = width == 32 ? field : field >> (32 - width);
+    const ref_bf_result res = ref_bf_eval(static_cast<ref_bf_op>(kind), field, bf.width, bf.offset, 0, pre.sr & 0x1f);
     uisa_m68k_state post = pre;
-    uint16_t ccr = pre.sr & 0x10;
-    if (val == 0) ccr |= 4;
-    if (field & 0x80000000u) ccr |= 8;
-    post.sr = (uint16_t)((pre.sr & 0xff00) | ccr);
+    post.sr = (uint16_t)((pre.sr & 0xff00) | res.ccr);
     post.pc = pc + 4 + 2 * (uint32_t)words.size();
-    if (kind == 1) post.r[dn] = val;
-    if (kind == 3) post.r[dn] = width == 32 ? field : (uint32_t)((int32_t)field >> (32 - width));
-    if (kind == 5) {
-      int pos = 0;
-      while (pos < width && !(field & (0x80000000u >> pos))) pos++;
-      post.r[dn] = (uint32_t)offset + pos;
-    }
+    if (kind != 0) post.r[dn] = res.value;
     uint64_t before = uisa_shadow_count(op, 0);
     uisa_shadow_pre(op, &pre);
     uisa_shadow_log(UISA_LOG_IFETCH, pc + 2, 2, ext);
@@ -1040,31 +986,23 @@ static int random_bfpath(int n) {
     pre.r[9] = 0x20000;
     pre.r[15] = 0x8000;
     uisa_m68k_state post = pre;
-    int32_t offset = dyn_o ? (int32_t)pre.r[oreg] : (ext >> 6) & 31;
-    int width = (((dyn_w ? pre.r[wreg] : ext) - 1) & 31) + 1;
+    const ref_bitfield bf = ref_bf_decode(ext, pre.r);
     uint32_t old;
     uint8_t bytes[5];
     uint32_t addr = 0;
     int nb = 0;
     if (mode == 0) {
-      uint32_t v = pre.r[dreg];
-      int o = offset & 31;
-      uint32_t t = o ? (v << o) | (v >> (32 - o)) : v;
-      old = t >> (32 - width);
+      old = ref_bf_get_reg(pre.r[dreg], bf.offset, bf.width);
     } else {
-      addr = (mode == 1 ? pre.r[8] : pre.r[9] + d16) + (offset >> 3);
-      int bo = offset & 7;
-      nb = (bo + width + 7) >> 3;
-      uint64_t v = 0;
-      for (int b = 0; b < 5; b++) { bytes[b] = (uint8_t)rnd(); v = (v << 8) | bytes[b]; }
-      old = (uint32_t)((v >> (40 - bo - width)) & ((1ull << width) - 1));
+      const int bit = bf.offset & 7;     // floor division by 8: offsets may be negative
+      addr = (mode == 1 ? pre.r[8] : pre.r[9] + d16) + static_cast<uint32_t>((bf.offset - bit) / 8);
+      nb = (bit + bf.width + 7) / 8;
+      for (int b = 0; b < 5; b++) bytes[b] = (uint8_t)rnd();
+      old = ref_bf_get_mem(bytes, bit, bf.width);
     }
-    uint16_t ccr = pre.sr & 0x1f;
-    ref_bf_insert_flags(old, width, ccr);
-    if (kind == 1) post.r[xreg] = old;
-    if (kind == 3) post.r[xreg] = width == 32 ? old : (uint32_t)((int32_t)(old << (32 - width)) >> (32 - width));
-    if (kind == 5) post.r[xreg] = (uint32_t)offset + (old ? (uint32_t)(__builtin_clz(old) - (32 - width)) : (uint32_t)width);
-    post.sr = (post.sr & 0xff00) | ccr;
+    const ref_bf_result res = ref_bf_eval(static_cast<ref_bf_op>(kind), old, bf.width, bf.offset, 0, pre.sr & 0x1f);
+    if (kind != 0) post.r[xreg] = res.value;
+    post.sr = (post.sr & 0xff00) | res.ccr;
     post.pc = 0x2400 + ilen;
     bool fast = !dyn_o && !dyn_w && (mode == 0 || (kind != 5 && nb <= 4));
     uint64_t before = uisa_shadow_count(op, 0), pla = uisa_shadow_kind_total(1);
