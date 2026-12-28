@@ -18,8 +18,8 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # with -O2 ucc's register allocation is z3's answer, so another version may
 # generate other millicode.  Static, so ucc runs without a libz3; optimized
 # whatever ucc's build type is.  The compiler that builds z3 matters too: GCC's
-# and clang's give different (each repeatable) -O2 allocations of fpd.c and
-# fpu.c; -O0, which does not use z3, is the same from both.  (Changing the version: Z3_VERSION and the
+# and clang's give different (each repeatable) -O2 allocations of
+# fpd.c; -O0, which does not use z3, is the same from both.  (Changing the version: Z3_VERSION and the
 # tarball's sha256, then compare the millicode's -O2 output.)
 set(Z3_VERSION 4.13.3)
 include(FetchContent)

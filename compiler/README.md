@@ -277,7 +277,7 @@ Chaitin-Briggs allocator instead (below).
   registers: within each block in millicode (a constant kept live across
   blocks would hold a register everywhere, and millicode cannot spill),
   across the dominator tree in program mode. Together they remove about 4%
-  of the millicode (`fpu.c`, the softfloat tests) and 12% of program-mode
+  of the millicode and 12% of program-mode
   code, which also runs about 17% fewer instructions.
 - **Loop-invariant code motion.** Once the rest has settled, and again
   after legalization (so materialized constants and `lui` address halves

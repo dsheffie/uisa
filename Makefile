@@ -7,9 +7,6 @@ VMDIR ?= /tmp/uisa_obj_tb_$(USER)
 # everyday builds, -O2 the z3 search for deploy builds (`make release`)
 UCCFLAGS ?= -O0
 export UCCFLAGS
-# Previous's source: tests/softfloat compares the FPU millicode with its SoftFloat
-PREVIOUS_SRC ?= $(HOME)/code/previous/src
-export PREVIOUS_SRC
 GEN := build/uisa_pkg.sv build/uisa_csr.vh build/uisa.h build/uisa_sem.inc doc/uisa.md build/vectors.hex
 
 all: test
@@ -55,8 +52,6 @@ test: $(GEN) compiler
 	./build/test_cxx
 	python3 compiler/tests/test_ucc.py
 	python3 compiler/prog/test_prog.py 100
-	python3 tests/softfloat/test_fx80.py 20000
-	python3 tests/fpu/test_fpu.py 20000
 	$(MAKE) -C $(Q800SIM)/softfloat/build/Linux-x86_64-GCC >/dev/null
 	c++ -std=c++17 -O1 -Imillicode -I$(Q800SIM)/softfloat/source/include -DSOFTFLOAT_FAST_INT64 -DLITTLEENDIAN=1 -o build/test_fpd_num \
 		tests/fpd/test_num.cc $(Q800SIM)/softfloat/build/Linux-x86_64-GCC/softfloat.a
