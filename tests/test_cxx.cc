@@ -122,9 +122,9 @@ static void test_u() {
   }
   for (uint32_t m = 49; m <= 52; m++) check(decode(m << 26).op == UISA_ILLEGAL, "majors 49-52 reserved (FP)");
   // major 48: FP ops; their FP register fields (opinfo fpregs: bit 0 rd, 1 rs1, 2 rs2)
-  check(decode(48u << 26).op == UISA_FADD_D && OPS[UISA_FADD_D].fpregs == 7 && OPS[UISA_FADD_D].unit == UNIT_FPU,
-        "fadd.d: major 48 fn 0, FP rd rs1 rs2");
-  check(OPS[UISA_FSETHI].fpregs == 1 && OPS[UISA_FSETHI].reads_rd && OPS[UISA_FGETHI].fpregs == 2 &&
+  check(decode(48u << 26).op == UISA_FADD_R && OPS[UISA_FADD_R].fpregs == 7 && OPS[UISA_FADD_R].unit == UNIT_FPU,
+        "fadd.r: major 48 fn 0, FP rd rs1 rs2");
+  check(OPS[UISA_FSETHI].fpregs == 1 && OPS[UISA_FSETLO].reads_rd && OPS[UISA_FADD_R].sets_fpsr && !OPS[UISA_FMOV_X].sets_fpsr && OPS[UISA_FGETHI].fpregs == 2 &&
         OPS[UISA_FGETHI].writes_rd, "fsethi / fgethi register files");
   dec_t d = decode((36u << 26) | (5u << 20) | (10u << 14) | (1u << 12) | (1u << 10) | 0x3f0u);
   check(d.op == UISA_PROBE_R_US_GD && d.rd == 5 && d.rs1 == 10 && d.sp == 1 && d.imm == 0xfffffff0u, "probe.r.us.gd decode");

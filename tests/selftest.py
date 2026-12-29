@@ -65,19 +65,19 @@ def test_u(spec):
         expect(all(spec.match((major << 26) | x) is None for x in (0, 0x3ffffff)), "major %d stays reserved (FP)" % major)
     # major 48 is FP: its register fields name FP registers where the op says so
     fpenc = {
-        "fadd.d f8, f9, f10":   (48 << 26) | (8 << 20) | (9 << 14) | (10 << 8) | 0,
-        "fsqrt.d f0, f15":      (48 << 26) | (0 << 20) | (15 << 14) | 4,
-        "fsethi f9, x5":        (48 << 26) | (9 << 20) | (5 << 14) | 16,
-        "fgetlo d3, f7":        (48 << 26) | (35 << 20) | (7 << 14) | 19,
+        "fadd.r f8, f9, f10":   (48 << 26) | (8 << 20) | (9 << 14) | (10 << 8) | 0,
+        "fsqrt.d f0, f15":      (48 << 26) | (0 << 20) | (15 << 14) | 18,
+        "fsethi f9, x5, x6":    (48 << 26) | (9 << 20) | (5 << 14) | (6 << 8) | 49,
+        "fgetlo d3, f7":        (48 << 26) | (35 << 20) | (7 << 14) | 53,
     }
     for text, word in fpenc.items():
         w = spec.assemble_line(text)
         expect(w == word, "%s: %08x, expected %08x" % (text, w, word))
         expect(spec.disassemble(word) == text, "%s disassembles as %r" % (text, spec.disassemble(word)))
-    expect(spec.reads(spec.by_mnemonic["fsethi"]) == ["rs1", "rd"] and spec.int_reads(spec.by_mnemonic["fsethi"]) == ["rs1"],
-           "fsethi reads x rs1 and FP rd")
+    expect(spec.reads(spec.by_mnemonic["fsetlo"]) == ["rs1", "rd"] and spec.int_reads(spec.by_mnemonic["fsetlo"]) == ["rs1"],
+           "fsetlo reads x rs1 and FP rd")
     expect(spec.writes_rd(spec.by_mnemonic["fgethi"]) and spec.writes_int_rd(spec.by_mnemonic["fgethi"]) and
-           not spec.writes_int_rd(spec.by_mnemonic["fadd.d"]), "fgethi writes an x register, fadd.d an FP one")
+           not spec.writes_int_rd(spec.by_mnemonic["fadd.r"]), "fgethi writes an x register, fadd.r an FP one")
     # b.u / b.nu ignore rs1 and rs2; the compare branches keep cond 0-5
     expect(spec.match((16 << 26) | (5 << 20) | (9 << 14) | (6 << 11)).mnemonic == "b.u", "b.u ignores rs1/rs2")
     expect(spec.match((16 << 26) | (7 << 11) | (63 << 20)).mnemonic == "b.nu", "b.nu ignores rs1/rs2")

@@ -53,6 +53,7 @@ def facts(spec, v):
         flags_on=int(bool(v.attrs.get("flags_on", False))),
         wb={None: 0, "pre": 1, "post": 2}[v.attrs.get("writeback")],
         # which register fields name FP registers: bit 0 rd, bit 1 rs1, bit 2 rs2
+        ffn=v.match & 0xff if v.unit == "fpu" else 0,
         fpregs=sum(1 << i for i, f in enumerate(("rd", "rs1", "rs2")) if f in spec.fp_fields(v)),
     )
 
@@ -129,6 +130,8 @@ def sv_attrs(spec):
             body.append("d.gform = 3'd%d; d.gfn = 6'd%d; d.gsize = 2'd%d;" % (fa["gform"], fa["gfn"], fa["gsize"]))
         if fa["fpregs"]:
             body.append("d.fpregs = 3'd%d;" % fa["fpregs"])
+        if fa["ffn"]:
+            body.append("d.ffn = 7'd%d;" % fa["ffn"])
         lines.append("      %s: begin" % v.ident)
         lines.append("        " + " ".join(body))
         lines.append("      end")
@@ -171,6 +174,7 @@ def gen_sv(spec):
     logic [5:0]  gfn;
     logic [1:0]  gsize;
     logic [2:0]  fpregs;   // the fields naming FP registers: bit 0 rd, bit 1 rs1, bit 2 rs2
+    logic [6:0]  ffn;      // unit fpu: the op's fn
   } uisa_dec_t;
 """)
     lines.append("  function automatic uisa_dec_t uisa_decode(input logic [31:0] insn);")
@@ -207,6 +211,8 @@ def gen_sv(spec):
             body.append("d.gform = 3'd%d; d.gfn = 6'd%d; d.gsize = 2'd%d;" % (fa["gform"], fa["gfn"], fa["gsize"]))
         if fa["fpregs"]:
             body.append("d.fpregs = 3'd%d;" % fa["fpregs"])
+        if fa["ffn"]:
+            body.append("d.ffn = 7'd%d;" % fa["ffn"])
         if v.tied:
             body.append("d.tie_violation = (insn[%d:%d] != insn[%d:%d]);" % (f["rs1"].hi, f["rs1"].lo, f["rd"].hi, f["rd"].lo))
         lines.append("      32'b%s: begin // %s" % (pat, v.mnemonic))
@@ -302,22 +308,24 @@ struct opinfo {
   // the register fields that name FP registers (spec `fp_regs`): bit 0 rd,
   // bit 1 rs1, bit 2 rs2
   uint8_t fpregs;
+  bool sets_fpsr;            // an FP op that is a 68k instruction's effect on the FPSR
 };
 """)
     o.append("static const opinfo OPS[UISA_NUM_OPS] = {")
-    o.append('  {"illegal", 0, 0, FMT_R, 0,0,0,0, 0,0,0,0, 0,0, 0,0,0,0,0,0, 0, UNIT_ALU, CTI_NONE, GF_NONE, 0, 0, 0, 0, 1, 0, 0, 0, 0},')
+    o.append('  {"illegal", 0, 0, FMT_R, 0,0,0,0, 0,0,0,0, 0,0, 0,0,0,0,0,0, 0, UNIT_ALU, CTI_NONE, GF_NONE, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0},')
     fmt_names = list(spec.formats)
     for v in vs:
         fa = facts(spec, v)
         signed, scale = spec.imm_info(v)
-        o.append('  {"%s", 0x%08xu, 0x%08xu, FMT_%s, %d,%d,%d,%d, %d,%d,%d,%d, %d,%d, %d,%d,%d,%d,%d,%d, %d, (unit_t)%d, (cti_t)%d, (gform_t)%d, %d, %d, %d, %d, %d, %d, %d, %d, %d},' % (
+        o.append('  {"%s", 0x%08xu, 0x%08xu, FMT_%s, %d,%d,%d,%d, %d,%d,%d,%d, %d,%d, %d,%d,%d,%d,%d,%d, %d, (unit_t)%d, (cti_t)%d, (gform_t)%d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d},' % (
             v.mnemonic, v.mask, v.match, v.fmt.name,
             fa["reads_rs1"], fa["reads_rs2"], fa["reads_rd"], fa["writes_rd"],
             fa["reads_nzvc"], fa["reads_x"], fa["writes_nzvc"], fa["writes_x"],
             fa["serialize"], fa["tied"], fa["is_load"], fa["is_store"], fa["is_probe"],
             fa["lock_begin"], fa["lock_end"], fa["load_signed"], fa["mem_bytes"],
             fa["unit"], fa["cti"], fa["gform"], fa["gfn"], v.attrs.get("gsize", 0) or 0,
-            fa["flags_on"], int(signed), scale, fa["wb"], fa["reads_u"], fa["writes_u"], fa["fpregs"]))
+            fa["flags_on"], int(signed), scale, fa["wb"], fa["reads_u"], fa["writes_u"], fa["fpregs"],
+            int(v.attrs.get("sets") == "fpsr")))
     o.append("};")
     o.append("")
     # field extraction per format

@@ -180,46 +180,39 @@ frame.
 
 ## Floating point
 
-The FP extension (major 48, `FP`) gives the core's double-precision FPU to
-millicode. FP registers are a namespace of their own: `f0`-`f7` hold the
-guest's FP0-FP7 as IEEE doubles, `f8`-`f15` are millicode temporaries. An FP
-op names them in the same 6-bit register fields; the spec lists which fields
-of an op are FP (`fp: [rd, rs1, rs2]`), and the decoder carries that as
-`fpregs`. The ops:
+The FP extension (major 48, `FP`) is a 68040's FPU with 80-bit registers. FP
+registers are a namespace of their own: `f0`-`f7` hold the guest's FP0-FP7,
+`f8`-`f15` are millicode temporaries. An FP op names them in the same 6-bit
+register fields; the spec lists which fields of an op are FP
+(`fp: [rd, rs1, rs2]`), and the decoder carries that as `fpregs`. The ops:
 
-- `fadd.d fsub.d fmul.d fdiv.d fsqrt.d`, `fmul.s fdiv.s` (singles in bits
-  31:0), `fcvt.s.d fcvt.d.s`: IEEE 754 under the FPCR's rounding mode (CSR
-  `fpcr` bits 5:4, the 68k's order), denormals in full, tininess before
-  rounding with UF for every tiny result (exact or not: the 68881's UNFL),
-  and the 68881's NaN rules (rs1's NaN, else rs2's, quieted; the default NaN
-  all ones, 0x7fffffffffffffff). Each ORs the IEEE
-  exceptions it raises into CSR `fflags` (NV DZ OF UF NX); a read of `fflags`
-  sees every older FP op's.
-- `fmov.d fneg.d fabs.d`: bit copies, no exceptions.
-- `fsethi fsetlo` (an x register into half of an FP register, the other half
-  kept) and `fgethi fgetlo` (half of an FP register into an x register): the
-  only paths between the files. Memory never holds FP registers directly:
-  millicode loads and stores them as integers, so misaligned, uncached and
-  faulting operands take the integer paths' mechanisms.
+- The arithmetic: `fadd fsub fmul fdiv fsqrt fround fneg fabs`, each as `.r`
+  (the FPCR's rounding precision), `.s` or `.d`, and `fscale fsglmul fsgldiv
+  fint fintrz fgetexp fgetman fcmp ftst fmovecr`. The result is computed
+  exactly and rounded once. Each is a whole 68k instruction's effect on the
+  FPSR (`sets: fpsr`): the condition codes, the exception byte, the accrued
+  byte. The 68881's NaN rules hold: rs1's NaN, else rs2's, quieted; the
+  default NaN is all ones.
+- Conversions of a loaded operand, all exact: `fcvt.x.l fcvt.x.s fcvt.x.d`.
+- Conversions for a store: `fcvt.l.x fcvt.w.x fcvt.b.x fcvt.s.x fcvt.d.x
+  fcvt.x.x`. Their exceptions go to CSR `fflags` (`sets: fflags`), so that a
+  store that faults leaves the FPSR alone; `fexc` posts them after it.
+- Raw moves, which raise nothing: `fmov.x`; `fsethi fsetlo` (x registers to an
+  FP register) and `fgetex fgethi fgetlo` (back). Memory never holds FP
+  registers directly: millicode loads and stores them as integers, so
+  misaligned, uncached and faulting operands take the integer paths'
+  mechanisms.
 
-These are the semantics of q800sim's FPU (Berkeley SoftFloat-3 binary64
-with the 68881's NaN and underflow rules), which is the reference: the
-68881's 80-bit values exist only in memory, converted by millicode at
-FMOVE.X / FMOVEM.X (`millicode/fpd_num.h`, q800sim's `to_d` / `from_d`
-exactly). `millicode/fpd.c` implements FPU-gen, FScc / FDBcc / FTRAPcc,
-FBcc, FSAVE and FRESTORE on them (see its header): NaN operands are handled
-in software before any FP op runs, as q800sim does before calling
-SoftFloat. The transcendentals, FMOD / FREM, FSINCOS and packed decimal
+`model/fx80.hh` (q800sim's file) defines the arithmetic, and
+`model/uisa_machine.cc` `fpop` the NaN rules and the FPSR.
+`millicode/fpd.c` implements FPU-gen, FScc / FDBcc / FTRAPcc, FBcc, FSAVE and
+FRESTORE on them. The transcendentals, FMOD / FREM, FSINCOS and packed decimal
 trap to the operating system's software, as on a 68040 (vectors 11 and 55,
-FSAVE's frames for them). Extended precision is double everywhere:
-every load of an extended value is rounded to a double (FMOVE.X to nearest,
-FMOVEM.X with the FPCR's rounding mode, as q800sim). CSRs `fpcr fpsr fpiar` are the 68881's registers; `fpused` is the
-FSAVE frame state (null until the FPU is used; what a trap left for it).
+FSAVE's frames for them). CSRs `fpcr fpsr fpiar` are the 68881's registers;
+`fpused` is the FSAVE frame state (null until the FPU is used; what a trap left
+for it). `tests/fpd/test_fpd.cc` compares random FPU instructions with
+q800sim's interpreter.
 
-The model (`model/uisa_machine.cc` `fpop`) computes the FP ops with the
-host's arithmetic and fenv, the NaN rules applied explicitly; its flags are
-an AArch64 host's (tininess before rounding), plus UF for an exact subnormal
-result.
 `uisa_m68k_state` carries the FPU when `fp_valid` says so; without it the
 engine and the shadow leave coprocessor-1 instructions to the host.
 
@@ -229,8 +222,7 @@ engine and the shadow leave coprocessor-1 instructions to the host.
 - Whether the 68040 table walk is hardware (from the rv64core/superdupersparc
   walker) or a millicode TLB refill using `probe` and a TLB-write operation
   not yet defined here.
-- The FP extension's majors 49-52 stay reserved. Extended precision stays
-  double (decided 2026-11-20: no floatx80 soft-float). Exceptions the FPCR
+- The FP extension's majors 49-52 stay reserved. Exceptions the FPCR
   enables (vectors 48-54) are not taken yet.
 - Exact N and V results of the BCD ops, which the 68040 leaves undefined;
   match the reference model (Previous) once co-simulation runs.
@@ -253,7 +245,7 @@ produced them. Each spec entry's `title` names its page in the manual.
 
 # Reference (generated)
 
-Spec version **0.1-draft**. 761 concrete instruction variants.
+Spec version **0.1-draft**. 795 concrete instruction variants.
 
 ## Parameters
 
@@ -283,7 +275,7 @@ FP registers are a namespace of their own, 64 bits each, named only by the regis
 
 | Index | Names | Description |
 |---|---|---|
-| 0-7 | `f0`-`f7` | The guest's FP0-FP7, held as IEEE doubles (the 68881's 80-bit values are converted at the memory boundary: FMOVE.X, FMOVEM.X). |
+| 0-7 | `f0`-`f7` | The guest's FP0-FP7, 80 bits each: sign, 15-bit exponent, 64-bit significand. |
 | 8-15 | `f8`-`f15` | Millicode FP temporaries f8-f15. Not preserved across gexit. |
 
 ## Flags
@@ -434,22 +426,56 @@ No flags, full 32-bit results, unless the row says otherwise. Operand names: `a`
 | `stop` | S | SYS fn=13 |  |  | Wait for an interrupt (68k STOP, after millicode has loaded SR). (serializes) |
 | `halt` | S | SYS fn=14 | imm |  | Stop the machine (simulation / debug). imm is a status code. (serializes) |
 | `brk` | S | SYS fn=15 | imm |  | Debug breakpoint. (serializes) |
-| `fadd.d` | R | FP fn=0 | f:rd, f:rs1, f:rs2 |  | fd = fs1 + fs2 (binary64). |
-| `fsub.d` | R | FP fn=1 | f:rd, f:rs1, f:rs2 |  | fd = fs1 - fs2. |
-| `fmul.d` | R | FP fn=2 | f:rd, f:rs1, f:rs2 |  | fd = fs1 * fs2. |
-| `fdiv.d` | R | FP fn=3 | f:rd, f:rs1, f:rs2 |  | fd = fs1 / fs2 (the shared iterative divider). |
-| `fsqrt.d` | R | FP fn=4 | f:rd, f:rs1 |  | fd = sqrt(fs1) (the shared iterative divider). |
-| `fmul.s` | R | FP fn=5 | f:rd, f:rs1, f:rs2 |  | fd = fs1 * fs2 (binary32, operands and result in bits 31:0). |
-| `fdiv.s` | R | FP fn=6 | f:rd, f:rs1, f:rs2 |  | fd = fs1 / fs2 (binary32). |
-| `fcvt.s.d` | R | FP fn=7 | f:rd, f:rs1 |  | fd = fs1 rounded to binary32 (overflow, underflow, inexact; a NaN keeps its sign and payload top, quieted). |
-| `fcvt.d.s` | R | FP fn=8 | f:rd, f:rs1 |  | fd = the binary32 in fs1 widened to binary64 (exact; a signaling NaN is quieted and raises invalid). |
-| `fmov.d` | R | FP fn=9 | f:rd, f:rs1 |  | fd = fs1, all 64 bits. No exceptions. |
-| `fneg.d` | R | FP fn=10 | f:rd, f:rs1 |  | fd = fs1 with bit 63 inverted (NaNs too). No exceptions. |
-| `fabs.d` | R | FP fn=11 | f:rd, f:rs1 |  | fd = fs1 with bit 63 cleared (NaNs too). No exceptions. |
-| `fsethi` | R | FP fn=16 | f:rd, rs1 |  | fd[63:32] = rs1; fd[31:0] keeps its value (fd is a source). An integer-to-FP move. |
-| `fsetlo` | R | FP fn=17 | f:rd, rs1 |  | fd[31:0] = rs1; fd[63:32] keeps its value (fd is a source). |
-| `fgethi` | R | FP fn=18 | rd, f:rs1 |  | rd = fs1[63:32]. An FP-to-integer move. |
-| `fgetlo` | R | FP fn=19 | rd, f:rs1 |  | rd = fs1[31:0]. |
+| `fadd.r` | R | FP fn=0 | f:rd, f:rs1, f:rs2 |  | fd = fs1 + fs2, rounded once at the FPCR's precision. |
+| `fadd.s` | R | FP fn=1 | f:rd, f:rs1, f:rs2 |  | fd = fs1 + fs2, rounded once at single precision. |
+| `fadd.d` | R | FP fn=2 | f:rd, f:rs1, f:rs2 |  | fd = fs1 + fs2, rounded once at double precision. |
+| `fsub.r` | R | FP fn=4 | f:rd, f:rs1, f:rs2 |  | fd = fs1 - fs2, rounded once at the FPCR's precision. |
+| `fsub.s` | R | FP fn=5 | f:rd, f:rs1, f:rs2 |  | fd = fs1 - fs2, rounded once at single precision. |
+| `fsub.d` | R | FP fn=6 | f:rd, f:rs1, f:rs2 |  | fd = fs1 - fs2, rounded once at double precision. |
+| `fmul.r` | R | FP fn=8 | f:rd, f:rs1, f:rs2 |  | fd = fs1 * fs2, rounded once at the FPCR's precision. |
+| `fmul.s` | R | FP fn=9 | f:rd, f:rs1, f:rs2 |  | fd = fs1 * fs2, rounded once at single precision. |
+| `fmul.d` | R | FP fn=10 | f:rd, f:rs1, f:rs2 |  | fd = fs1 * fs2, rounded once at double precision. |
+| `fdiv.r` | R | FP fn=12 | f:rd, f:rs1, f:rs2 |  | fd = fs1 / fs2 (the iterative divider), rounded once at the FPCR's precision. |
+| `fdiv.s` | R | FP fn=13 | f:rd, f:rs1, f:rs2 |  | fd = fs1 / fs2 (the iterative divider), rounded once at single precision. |
+| `fdiv.d` | R | FP fn=14 | f:rd, f:rs1, f:rs2 |  | fd = fs1 / fs2 (the iterative divider), rounded once at double precision. |
+| `fsqrt.r` | R | FP fn=16 | f:rd, f:rs1 |  | fd = sqrt(fs1) (the iterative divider), rounded once at the FPCR's precision. |
+| `fsqrt.s` | R | FP fn=17 | f:rd, f:rs1 |  | fd = sqrt(fs1) (the iterative divider), rounded once at single precision. |
+| `fsqrt.d` | R | FP fn=18 | f:rd, f:rs1 |  | fd = sqrt(fs1) (the iterative divider), rounded once at double precision. |
+| `fround.r` | R | FP fn=20 | f:rd, f:rs1 |  | fd = fs1 (FMOVE), rounded once at the FPCR's precision. |
+| `fround.s` | R | FP fn=21 | f:rd, f:rs1 |  | fd = fs1 (FMOVE), rounded once at single precision. |
+| `fround.d` | R | FP fn=22 | f:rd, f:rs1 |  | fd = fs1 (FMOVE), rounded once at double precision. |
+| `fneg.r` | R | FP fn=24 | f:rd, f:rs1 |  | fd = -fs1, rounded once at the FPCR's precision. |
+| `fneg.s` | R | FP fn=25 | f:rd, f:rs1 |  | fd = -fs1, rounded once at single precision. |
+| `fneg.d` | R | FP fn=26 | f:rd, f:rs1 |  | fd = -fs1, rounded once at double precision. |
+| `fabs.r` | R | FP fn=28 | f:rd, f:rs1 |  | fd = \|fs1\|, rounded once at the FPCR's precision. |
+| `fabs.s` | R | FP fn=29 | f:rd, f:rs1 |  | fd = \|fs1\|, rounded once at single precision. |
+| `fabs.d` | R | FP fn=30 | f:rd, f:rs1 |  | fd = \|fs1\|, rounded once at double precision. |
+| `fscale` | R | FP fn=32 | f:rd, f:rs1, f:rs2 |  | fd = fs1 * 2^n, n = fs2 chopped to an integer, at the FPCR's precision. |
+| `fsglmul` | R | FP fn=36 | f:rd, f:rs1, f:rs2 |  | fd = fs1 * fs2, the significands truncated to 24 bits, the product rounded to 24 in the extended range (FSGLMUL). |
+| `fsgldiv` | R | FP fn=37 | f:rd, f:rs1, f:rs2 |  | fd = fs1 / fs2, as fsglmul (FSGLDIV; the iterative divider). |
+| `fint` | R | FP fn=38 | f:rd, f:rs1 |  | fd = fs1 rounded to an integral value in the FPCR's mode; the precision is always extended. |
+| `fintrz` | R | FP fn=39 | f:rd, f:rs1 |  | fd = fs1 chopped to an integral value; always extended. |
+| `fgetexp` | R | FP fn=40 | f:rd, f:rs1 |  | fd = fs1's unbiased exponent; always extended. |
+| `fgetman` | R | FP fn=41 | f:rd, f:rs1 |  | fd = fs1's significand, in [1, 2) with its sign; always extended. |
+| `fcmp` | R | FP fn=42 | f:rs1, f:rs2 |  | The condition codes of fs1 - fs2 (N, Z, NAN; I is cleared); no flag but SNAN. |
+| `ftst` | R | FP fn=43 | f:rs1 |  | The condition codes of fs1; no flag but SNAN. |
+| `fmovecr` | R | FP fn=44 | f:rd, f:rs1 |  | fd = the 68881's constant at ROM offset fs1[6:0] (the low bits of its significand), its significand rounded to the FPCR's precision in the extended range. |
+| `fexc` | R | FP fn=45 |  |  | The FPSR exception byte = CSR fflags's (the last conversion for a store), ORed into the accrued exceptions as the 68881 does; the condition codes keep their value. |
+| `fmov.x` | R | FP fn=48 | f:rd, f:rs1 |  | fd = fs1, all 80 bits; the FPSR is not touched. |
+| `fsethi` | R | FP fn=49 | f:rd, rs1, rs2 |  | fd = {sign and exponent rs1[31:16], significand rs2:0}: the first two longwords of an extended value in memory. |
+| `fsetlo` | R | FP fn=50 | f:rd, rs1 |  | fd's significand[31:0] = rs1; the rest keeps its value (fd is a source). |
+| `fgetex` | R | FP fn=51 | rd, f:rs1 |  | rd = {sign and exponent of fs1, 16 zeros}: the first longword of an extended value in memory. |
+| `fgethi` | R | FP fn=52 | rd, f:rs1 |  | rd = fs1's significand[63:32]. |
+| `fgetlo` | R | FP fn=53 | rd, f:rs1 |  | rd = fs1's significand[31:0]. |
+| `fcvt.x.l` | R | FP fn=56 | f:rd, rs1 |  | fd = the 32-bit integer rs1 (exact). |
+| `fcvt.x.s` | R | FP fn=57 | f:rd, rs1 |  | fd = the single rs1 (exact; a NaN keeps its payload, signaling or not). |
+| `fcvt.x.d` | R | FP fn=58 | f:rd, rs1, rs2 |  | fd = the double rs1:rs2 (exact, as fcvt.x.s). |
+| `fcvt.l.x` | R | FP fn=60 | f:rd, f:rs1 |  | fd's significand[63:32] = fs1 rounded in the FPCR's mode to 32 bits, saturated (OPERR), sign-extended (fgethi reads it); a NaN gives the top bits of its quieted significand. |
+| `fcvt.w.x` | R | FP fn=61 | f:rd, f:rs1 |  | fd's significand[63:32] = fs1 rounded in the FPCR's mode to 16 bits, saturated (OPERR), sign-extended (fgethi reads it); a NaN gives the top bits of its quieted significand. |
+| `fcvt.b.x` | R | FP fn=62 | f:rd, f:rs1 |  | fd's significand[63:32] = fs1 rounded in the FPCR's mode to 8 bits, saturated (OPERR), sign-extended (fgethi reads it); a NaN gives the top bits of its quieted significand. |
+| `fcvt.s.x` | R | FP fn=63 | f:rd, f:rs1 |  | fd's significand[63:32] = fs1 rounded to single, its 32-bit image (fgethi reads it); a NaN is quieted and truncated. |
+| `fcvt.d.x` | R | FP fn=64 | f:rd, f:rs1 |  | fd's significand = fs1 rounded to double, as its 64-bit image (fgethi, fgetlo read it); a NaN is quieted and truncated. |
+| `fcvt.x.x` | R | FP fn=65 | f:rd, f:rs1 |  | fd = fs1 as FMOVE.X stores it: normalized, a NaN quieted. |
 
 ## Guest-semantic operations
 
@@ -876,8 +902,8 @@ Syntax: `ld.32.gd rd, disp(rs1)`; stores take the data register in the rd positi
 | 0x0e | `msp` | all | Inactive master stack pointer. |
 | 0x20 | `fpcr` | all | 68881 FPCR: exception enables 15:8, rounding precision 7:6, rounding mode 5:4 (the FP ops' dynamic rounding mode). All 32 bits are kept (millicode masks what a 68k FMOVE writes). |
 | 0x21 | `fpsr` | `0x0ffffff8` | 68881 FPSR: condition codes 27:24, quotient 23:16, exception status 15:8, accrued exceptions 7:3. |
-| 0x22 | `fpiar` | all | 68881 FPIAR: the address of the last FP instruction that set it. |
-| 0x23 | `fflags` | `0x0000001f` | IEEE exceptions accrued by the FP ops: NV 4, DZ 3, OF 2, UF 1, NX 0. Every FP arithmetic or conversion op ORs in what it raises; a read sees every older FP op's flags (an implementation orders it after them). |
+| 0x22 | `fpiar` | all | 68881 FPIAR: the address of the last FP instruction that set it (the FP ops with `sets: fpsr` do). |
+| 0x23 | `fflags` | `0x0000ff00` | The exceptions of the last FP conversion for a store, in the FPSR exception byte's bits (SNAN 14, OPERR 13, OVFL 12, UNFL 11, INEX2 9). Written by every op with sets fflags; a read sees every older FP op's. |
 | 0x24 | `fpused` | `0x0000000f` | Bit 0: the FPU has been used since its last reset (68040 FSAVE: an idle frame; clear: a null frame). Bits 3:1: what the next FSAVE reports, cleared by the next FP instruction: 1 an unimplemented operation, 2 an unsupported data type, 3 its source is packed decimal. Not 68k-visible. |
 | 0x25 | `rsto` | `0x00000001` | Bit 0 drives the processor's reset output (68040 RSTO, asserted while 1). The RESET instruction's millicode holds it for at least 512 cycles; nothing in the processor is reset by it. |
 | 0x40 | `mstatus` | all | Micro-engine status: pending interrupt level, trace pending, locked-sequence active. |

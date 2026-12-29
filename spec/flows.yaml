@@ -456,5 +456,38 @@ move16:
   postinc: ["mov16.gd {Ay}, 0({Ax})"]
   bump: "addi {R}, {R}, 16"
 
+# FMOVE, the FPU's arithmetic and FMOVECR (FPU-gen, F200-F239): a second-level
+# decode on the command word (offset 2; the operand's extension words follow at
+# 4). The front end picks the flow by the command's class (bits 15:13) and
+# format (bits 12:10): a source of each format in Dn or memory, a register, a
+# store of each format, FMOVECR. It substitutes {FPn} (bits 9:7) and {FPm}
+# (bits 12:10), and for `fadd.r` the op `opmodes` gives for command bits 6:0,
+# which has its operands in rs1 and rs2, or its only one, rs2 here, in rs1.
+# The op that sets the FPSR also sets FPIAR and fpused, so a flow is just the
+# operand's conversion and the op. FMOVEM, packed decimal, immediates, invalid
+# forms and the opmodes a 68040 leaves to software stay in millicode.
+# {V} {W} {T} hold the operand's longs, in order.
+fpu:
+  # the command's class 2 (a memory or Dn source) by format; `size` in bytes
+  formats: [L, S, X, P, W, D, B]
+  size: {L: 4, S: 4, X: 12, W: 2, D: 8, B: 1}
+  dn: {L: [], S: [], W: ["sext16 {V}, {Dn}"], B: ["sext8 {V}, {Dn}"]}
+  cvt: {L: ["fcvt.x.l f8, {V}"], S: ["fcvt.x.s f8, {V}"], W: ["fcvt.x.l f8, {V}"], B: ["fcvt.x.l f8, {V}"],
+        D: ["fcvt.x.d f8, {V}, {W}"], X: ["fsethi f8, {V}, {W}", "fsetlo f8, {T}"]}
+  op_mem: "fadd.r {FPn}, {FPn}, f8"
+  op_reg: "fadd.r {FPn}, {FPn}, {FPm}"
+  out: {L: ["fcvt.l.x f10, {FPn}", "fgethi {V}, f10"], S: ["fcvt.s.x f10, {FPn}", "fgethi {V}, f10"],
+        W: ["fcvt.w.x f10, {FPn}", "fgethi {V}, f10"], B: ["fcvt.b.x f10, {FPn}", "fgethi {V}, f10"],
+        D: ["fcvt.d.x f10, {FPn}", "fgethi {V}, f10", "fgetlo {W}, f10"],
+        X: ["fcvt.x.x f10, {FPn}", "fgetex {V}, f10", "fgethi {W}, f10", "fgetlo {T}, f10"]}
+  out_dn: {L: "add {Dn}, {V}, x0", S: "add {Dn}, {V}, x0", W: "mrg16 {Dn}, {Dn}, {V}", B: "mrg8 {Dn}, {Dn}, {V}"}
+  movecr: ["addi {V}, x0, {imm.W@2}", "fsetlo f8, {V}", "fmovecr {FPn}, f8"]
+  opmodes: {0x00: fround.r, 0x40: fround.s, 0x44: fround.d, 0x01: fint, 0x03: fintrz,
+            0x04: fsqrt.r, 0x41: fsqrt.s, 0x45: fsqrt.d, 0x18: fabs.r, 0x58: fabs.s, 0x5c: fabs.d,
+            0x1a: fneg.r, 0x5a: fneg.s, 0x5e: fneg.d, 0x1e: fgetexp, 0x1f: fgetman,
+            0x20: fdiv.r, 0x60: fdiv.s, 0x64: fdiv.d, 0x22: fadd.r, 0x62: fadd.s, 0x66: fadd.d,
+            0x23: fmul.r, 0x63: fmul.s, 0x67: fmul.d, 0x24: fsgldiv, 0x26: fscale, 0x27: fsglmul,
+            0x28: fsub.r, 0x68: fsub.s, 0x6c: fsub.d, 0x38: fcmp, 0x3a: ftst}
+
 params:
   movem_regs: 5   # assumed registers per MOVEM for the uop estimate

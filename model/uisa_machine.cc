@@ -2,8 +2,6 @@
 
 #include "uisa_machine.h"
 
-#include <cfenv>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -314,106 +312,194 @@ void Machine::step(const uisa_fuop &u) {
 
 
 // ---- floating point (spec FP ops) ------------------------------------------
-// IEEE 754 binary64 / binary32 on the host, under the FPCR's rounding mode,
-// with the spec's NaN rules applied explicitly (the 68881's order: rs1's NaN,
-// else rs2's, quieted; the default NaN all ones). The exceptions the host
-// raises are ORed into fflags (CSR 0x23: NV 4, DZ 3, OF 2, UF 1, NX 0):
-// underflow is the host's (AArch64: tininess before rounding, and only when
-// inexact) plus an exact subnormal result -- UF is "tiny", exact or not.
+// The 68040's 80-bit arithmetic is fx80.hh's; here are its NaN rules, the FPSR
+// and the moves.
 namespace {
-inline uint64_t d2u(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
-inline double u2d(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
-inline uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
-inline float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
-inline bool nan64(uint64_t x) { return (x & 0x7fffffffffffffffull) > 0x7ff0000000000000ull; }
-inline bool snan64(uint64_t x) { return nan64(x) && !(x & 0x0008000000000000ull); }
-inline bool nan32(uint32_t x) { return (x & 0x7fffffffu) > 0x7f800000u; }
-inline bool snan32(uint32_t x) { return nan32(x) && !(x & 0x00400000u); }
-// the NaN result of a two-operand op with a NaN operand: rs1's, else rs2's,
-// quieted (a signalling one raises NV: the host's invalid)
-inline uint64_t pick_nan64(uint64_t a, uint64_t b) {
-  return (nan64(a) ? a : b) | 0x0008000000000000ull;
+using fx80::num_t;
+const uint32_t FP_SNAN = 1u << 14;
+const uint64_t QBIT = 1ull << 62;
+
+uint32_t fp_cc(const num_t &r) {
+  uint32_t cc = fx80::neg(r) ? 1u << 27 : 0;
+  if (fx80::is_nan(r)) return cc | 1u << 24;
+  if (fx80::is_inf(r)) return cc | 1u << 25;
+  return fx80::is_zero(r) ? cc | 1u << 26 : cc;
 }
-inline uint32_t pick_nan32(uint32_t a, uint32_t b) {
-  return (nan32(a) ? a : b) | 0x00400000u;
+// the FPSR with exc as the instruction's exceptions, accrued as a 68881's
+uint32_t fp_post(uint32_t fpsr, uint32_t exc) {
+  fpsr = (fpsr & ~0xff00u) | exc;
+  if (exc & 0xe000) fpsr |= 0x80;                       // BSUN, SNAN, OPERR: IOP
+  if (exc & 0x1000) fpsr |= 0x40;                       // OVFL
+  if ((exc & 0x0800) && (exc & 0x0200)) fpsr |= 0x20;   // UNFL with INEX2
+  if (exc & 0x0400) fpsr |= 0x10;                       // DZ
+  if (exc & 0x1300) fpsr |= 0x08;                       // INEX1, INEX2, OVFL: INEX
+  return fpsr;
 }
-inline bool sub64(uint64_t x) { return ((x >> 52) & 0x7ff) == 0 && (x & 0x000fffffffffffffull); }
-inline bool sub32(uint32_t x) { return ((x >> 23) & 0xff) == 0 && (x & 0x7fffffu); }
-const uint64_t DNAN64 = 0x7fffffffffffffffull;
-const uint32_t DNAN32 = 0x7fffffffu;
+num_t quiet(num_t x, uint32_t &exc) {
+  if (!(x.m & QBIT)) exc |= FP_SNAN;
+  x.m |= QBIT;
+  return x;
+}
+// FMOVECR's constants (Motorola's package): truncated, what is added to round
+// to nearest and up, and whether that is inexact
+num_t fp_const(uint32_t off, int prec, int mode, uint32_t &exc) {
+  static const struct { uint32_t off; uint16_t se; uint64_t m; uint8_t rn, rp, inex; } T[] = {
+    {0x00, 0x4000, 0xc90fdaa22168c234ull, 1, 1, 1}, {0x0b, 0x3ffd, 0x9a209a84fbcff798ull, 0, 1, 1},
+    {0x0c, 0x4000, 0xadf85458a2bb4a9aull, 0, 1, 1}, {0x0d, 0x3fff, 0xb8aa3b295c17f0bbull, 1, 1, 1},
+    {0x0e, 0x3ffd, 0xde5bd8a937287195ull, 0, 0, 0}, {0x30, 0x3ffe, 0xb17217f7d1cf79abull, 1, 1, 1},
+    {0x31, 0x4000, 0x935d8dddaaa8ac16ull, 1, 1, 1}, {0x32, 0x3fff, 0x8000000000000000ull, 0, 0, 0},
+    {0x33, 0x4002, 0xa000000000000000ull, 0, 0, 0}, {0x34, 0x4005, 0xc800000000000000ull, 0, 0, 0},
+    {0x35, 0x400c, 0x9c40000000000000ull, 0, 0, 0}, {0x36, 0x4019, 0xbebc200000000000ull, 0, 0, 0},
+    {0x37, 0x4034, 0x8e1bc9bf04000000ull, 0, 0, 0}, {0x38, 0x4069, 0x9dc5ada82b70b59dull, 1, 1, 1},
+    {0x39, 0x40d3, 0xc2781f49ffcfa6d5ull, 0, 1, 1}, {0x3a, 0x41a8, 0x93ba47c980e98cdfull, 1, 1, 1},
+    {0x3b, 0x4351, 0xaa7eebfb9df9de8dull, 1, 1, 1}, {0x3c, 0x46a3, 0xe319a0aea60e91c6ull, 1, 1, 1},
+    {0x3d, 0x4d48, 0xc976758681750c17ull, 0, 1, 1}, {0x3e, 0x5a92, 0x9e8b3b5dc53d5de5ull, 0, 1, 1},
+    {0x3f, 0x7525, 0xc46052028a20979aull, 1, 1, 1},
+  };
+  for (const auto &k : T) {
+    if (k.off != off) continue;
+    if (k.inex) exc |= fx80::F_INEX2;
+    return fx80::round(fx80::mk(false, k.se, k.m + (mode == fx80::RN ? k.rn : mode == fx80::RP ? k.rp : 0)), prec,
+                       fx80::P_X, mode, exc);
+  }
+  return num_t();
+}
+// to an integer of `bits` bits, sign-extended
+uint32_t fp_to_int(const num_t &x, int bits, int mode, uint32_t &exc) {
+  if (fx80::is_nan(x)) {
+    if (x.m & QBIT) exc |= fx80::F_OPERR;
+    return (uint32_t)((int64_t)quiet(x, exc).m >> (64 - bits));
+  }
+  uint32_t fl = 0;
+  num_t r = fx80::rint(x, mode, fl);
+  const int e = fx80::expo(r) - 16383;
+  const int64_t hi = (1ll << (bits - 1)) - 1;
+  int64_t n = e >= 32 ? 1ll << 40 : r.m ? (int64_t)(r.m >> (63 - e)) : 0;
+  if (fx80::neg(r)) n = -n;
+  if (n > hi || n < -hi - 1) {
+    exc |= fx80::F_OPERR;
+    return (uint32_t)(n > hi ? hi : -hi - 1);
+  }
+  exc |= fl;
+  return (uint32_t)n;
+}
 }  // namespace
 
 void Machine::fpop(const uisa_fuop &u) {
-  static const int modes[4] = {FE_TONEAREST, FE_TOWARDZERO, FE_DOWNWARD, FE_UPWARD};
-  const uint64_t a = F[u.rs1 & 15], b = F[u.rs2 & 15];
-  uint64_t r = 0;
-  bool wf = true;            // writes an FP register
-  if (u.rd > 15 && u.op != UISA_FGETHI && u.op != UISA_FGETLO) { failf(R_UNSUPPORTED_UOP, "FP register %u", u.rd); return; }
-  if (u.rs1 > 15 && u.op != UISA_FSETHI && u.op != UISA_FSETLO) { failf(R_UNSUPPORTED_UOP, "FP register %u", u.rs1); return; }
+  const opinfo &o = OPS[u.op];
+  if (((o.fpregs & 1) && u.rd > 15) || ((o.fpregs & 2) && u.rs1 > 15) || ((o.fpregs & 4) && u.rs2 > 15)) {
+    failf(R_UNSUPPORTED_UOP, "FP register");
+    return;
+  }
+  const num_t a = F[u.rs1 & 15], b = F[u.rs2 & 15];
+  const uint32_t ia = R[u.rs1], ib = R[u.rs2];
+  uint32_t &fpsr = csr[0x21];
+  const int mode = (csr[0x20] >> 4) & 3, pr = (csr[0x20] >> 6) & 3;
+  int prec = pr == 3 ? fx80::P_D : pr;          // .r (3 acts as double)
+  uint32_t exc = 0, ir = 0;
+  num_t r;
+  // the moves, and the conversions of loads and stores
+  bool plain = true, out = false;
   switch (u.op) {
-  case UISA_FMOV_D: r = a; break;
-  case UISA_FNEG_D: r = a ^ 0x8000000000000000ull; break;
-  case UISA_FABS_D: r = a & 0x7fffffffffffffffull; break;
-  case UISA_FSETHI: r = (F[u.rd & 15] & 0xffffffffull) | ((uint64_t)R[u.rs1] << 32); break;
-  case UISA_FSETLO: r = (F[u.rd & 15] & 0xffffffff00000000ull) | R[u.rs1]; break;
-  case UISA_FGETHI: wf = false; if (u.rd) R[u.rd] = (uint32_t)(a >> 32); break;
-  case UISA_FGETLO: wf = false; if (u.rd) R[u.rd] = (uint32_t)a; break;
-  default: {
-    std::feclearexcept(FE_ALL_EXCEPT);
-    std::fesetround(modes[(csr[0x20] >> 4) & 3]);
-    volatile double da = u2d(a), db = u2d(b);
-    volatile float fa = u2f((uint32_t)a), fb = u2f((uint32_t)b);
-    switch (u.op) {
-    case UISA_FADD_D: r = d2u(da + db); break;
-    case UISA_FSUB_D: r = d2u(da - db); break;
-    case UISA_FMUL_D: r = d2u(da * db); break;
-    case UISA_FDIV_D: r = d2u(da / db); break;
-    case UISA_FSQRT_D: r = d2u(std::sqrt((double)da)); break;
-    case UISA_FMUL_S: r = f2u(fa * fb); break;
-    case UISA_FDIV_S: r = f2u(fa / fb); break;
-    case UISA_FCVT_S_D: r = f2u((float)da); break;
-    case UISA_FCVT_D_S: r = d2u((double)fa); break;
-    default: failf(R_UNSUPPORTED_UOP, "FP op %u", u.op); break;
-    }
-    int fe = std::fetestexcept(FE_ALL_EXCEPT);
-    std::fesetround(FE_TONEAREST);
-    // the NaN rules, whatever the host's
-    switch (u.op) {
-    case UISA_FADD_D: case UISA_FSUB_D: case UISA_FMUL_D: case UISA_FDIV_D:
-      if (nan64(a) || nan64(b)) r = pick_nan64(a, b);
-      else if (nan64(r)) r = DNAN64;
-      break;
-    case UISA_FSQRT_D:
-      if (nan64(a)) r = a | 0x0008000000000000ull;
-      else if (nan64(r)) r = DNAN64;
-      break;
-    case UISA_FMUL_S: case UISA_FDIV_S:
-      if (nan32((uint32_t)a) || nan32((uint32_t)b)) r = pick_nan32((uint32_t)a, (uint32_t)b);
-      else if (nan32((uint32_t)r)) r = DNAN32;
-      break;
-    case UISA_FCVT_S_D:
-      if (nan64(a)) r = (uint32_t)((a >> 32) & 0x80000000u) | 0x7fc00000u | (uint32_t)((a >> 29) & 0x3fffffu);
-      break;
-    case UISA_FCVT_D_S:
-      if (nan32((uint32_t)a))
-        r = ((uint64_t)(a & 0x80000000u) << 32) | 0x7ff8000000000000ull | ((uint64_t)(a & 0x3fffffu) << 29);
-      break;
-    }
-    // UF: an exact subnormal result is tiny too
-    switch (u.op) {
-    case UISA_FADD_D: case UISA_FSUB_D: case UISA_FMUL_D: case UISA_FDIV_D:
-      if (sub64(r)) fe |= FE_UNDERFLOW;
-      break;
-    case UISA_FMUL_S: case UISA_FDIV_S: case UISA_FCVT_S_D:
-      if (sub32((uint32_t)r)) fe |= FE_UNDERFLOW;
-      break;
-    }
-    csr[0x23] |= ((fe & FE_INVALID) ? 16u : 0u) | ((fe & FE_DIVBYZERO) ? 8u : 0u) | ((fe & FE_OVERFLOW) ? 4u : 0u) |
-                 ((fe & FE_UNDERFLOW) ? 2u : 0u) | ((fe & FE_INEXACT) ? 1u : 0u);
+  case UISA_FMOV_X: r = a; break;
+  case UISA_FSETHI: r.se = (uint16_t)(ia >> 16); r.m = (uint64_t)ib << 32; break;
+  case UISA_FSETLO: r = F[u.rd & 15]; r.m = (r.m & ~0xffffffffull) | ia; break;
+  case UISA_FGETEX: ir = (uint32_t)a.se << 16; break;
+  case UISA_FGETHI: ir = (uint32_t)(a.m >> 32); break;
+  case UISA_FGETLO: ir = (uint32_t)a.m; break;
+  case UISA_FCVT_X_L: r = fx80::from_i32((int32_t)ia); break;
+  case UISA_FCVT_X_S: r = fx80::from_s(ia); break;
+  case UISA_FCVT_X_D: r = fx80::from_d(((uint64_t)ia << 32) | ib); break;
+  case UISA_FCVT_L_X: out = true; r.m = (uint64_t)fp_to_int(a, 32, mode, exc) << 32; break;
+  case UISA_FCVT_W_X: out = true; r.m = (uint64_t)fp_to_int(a, 16, mode, exc) << 32; break;
+  case UISA_FCVT_B_X: out = true; r.m = (uint64_t)fp_to_int(a, 8, mode, exc) << 32; break;
+  case UISA_FCVT_S_X: case UISA_FCVT_D_X: case UISA_FCVT_X_X: {
+    const int p = u.op == UISA_FCVT_S_X ? fx80::P_S : u.op == UISA_FCVT_D_X ? fx80::P_D : fx80::P_X;
+    out = true;
+    r = fx80::is_nan(a) ? quiet(a, exc) : fx80::round(a, p, p, mode, exc);
+    if (u.op == UISA_FCVT_S_X) r = fx80::mk(false, 0, (uint64_t)fx80::to_s(r) << 32);
+    if (u.op == UISA_FCVT_D_X) r = fx80::mk(false, 0, fx80::to_d(r));
     break;
   }
+  case UISA_FEXC: fpsr = fp_post(fpsr, csr[0x23]); csr[0x22] = gpc_insn; csr[0x24] = 1; return;
+  default: plain = false; break;
   }
-  if (wf) F[u.rd & 15] = r;
+  if (out) csr[0x23] = exc;
+  if (plain) {
+    if (o.fpregs & 1) F[u.rd & 15] = r;
+    else if (u.rd) R[u.rd] = ir;
+    return;
+  }
+  // the instructions
+  switch (u.op) {
+  case UISA_FADD_S: case UISA_FSUB_S: case UISA_FMUL_S: case UISA_FDIV_S:
+  case UISA_FSQRT_S: case UISA_FROUND_S: case UISA_FNEG_S: case UISA_FABS_S: prec = fx80::P_S; break;
+  case UISA_FADD_D: case UISA_FSUB_D: case UISA_FMUL_D: case UISA_FDIV_D:
+  case UISA_FSQRT_D: case UISA_FROUND_D: case UISA_FNEG_D: case UISA_FABS_D: prec = fx80::P_D; break;
+  default: break;
+  }
+  if (u.op == UISA_FMOVECR) {
+    r = fp_const((uint32_t)a.m & 0x7f, prec, mode, exc);
+  } else if ((o.fpregs & 2) && fx80::is_nan(a)) {
+    r = quiet(a, exc);
+    if ((o.fpregs & 4) && fx80::is_nan(b)) quiet(b, exc);      // (its SNAN counts)
+  } else if ((o.fpregs & 4) && fx80::is_nan(b)) {
+    r = quiet(b, exc);
+  } else {
+    switch (u.op) {
+    case UISA_FADD_R: case UISA_FADD_S: case UISA_FADD_D: r = fx80::add(a, b, prec, mode, exc); break;
+    case UISA_FSUB_R: case UISA_FSUB_S: case UISA_FSUB_D: r = fx80::sub(a, b, prec, mode, exc); break;
+    case UISA_FMUL_R: case UISA_FMUL_S: case UISA_FMUL_D: r = fx80::mul(a, b, prec, mode, exc); break;
+    case UISA_FDIV_R: case UISA_FDIV_S: case UISA_FDIV_D: r = fx80::div(a, b, prec, mode, exc); break;
+    case UISA_FSQRT_R: case UISA_FSQRT_S: case UISA_FSQRT_D: r = fx80::sqrt(a, prec, mode, exc); break;
+    case UISA_FROUND_R: case UISA_FROUND_S: case UISA_FROUND_D: r = fx80::round(a, prec, prec, mode, exc); break;
+    case UISA_FNEG_R: case UISA_FNEG_S: case UISA_FNEG_D: r = fx80::round(fx80::negate(a), prec, prec, mode, exc); break;
+    case UISA_FABS_R: case UISA_FABS_S: case UISA_FABS_D:
+      r = a;
+      r.se &= 0x7fff;
+      r = fx80::round(r, prec, prec, mode, exc);
+      break;
+    case UISA_FSCALE:
+      if (fx80::is_inf(b)) { exc |= fx80::F_OPERR; r = fx80::DNAN; }
+      else if (fx80::is_inf(a) || fx80::is_zero(a)) r = a;
+      else {
+        uint32_t none = 0;
+        num_t t = fx80::rint(b, fx80::RZ, none);
+        const int e = fx80::expo(t) - 16383;
+        const int n = e >= 14 ? 1 << 16 : t.m ? (int)(t.m >> (63 - e)) : 0;   // (2^14 and up always over- or underflows)
+        r = fx80::scale(a, fx80::neg(b) ? -n : n, prec, mode, exc);
+      }
+      break;
+    case UISA_FSGLMUL: r = fx80::sglmul(a, b, mode, exc); break;
+    case UISA_FSGLDIV: r = fx80::sgldiv(a, b, mode, exc); break;
+    case UISA_FINT: r = fx80::rint(a, mode, exc); break;
+    case UISA_FINTRZ: r = fx80::rint(a, fx80::RZ, exc); break;
+    case UISA_FGETEXP: case UISA_FGETMAN:
+      if (fx80::is_inf(a)) { exc |= fx80::F_OPERR; r = fx80::DNAN; }
+      else if (fx80::is_zero(a)) r = fx80::zero(fx80::neg(a));
+      else {
+        int e;
+        uint64_t m;
+        fx80::unpack(a, e, m);
+        r = u.op == UISA_FGETEXP ? fx80::from_i32(e - 16383) : fx80::mk(fx80::neg(a), 16383, m);
+      }
+      break;
+    case UISA_FCMP: {
+      // equal numbers are +0; equal zeros and infinities keep the sign
+      uint32_t none = 0;
+      if (fx80::is_inf(a) && fx80::is_inf(b) && fx80::neg(a) == fx80::neg(b)) r = fx80::zero(false);
+      else r = fx80::sub(a, b, fx80::P_X, mode, none);
+      if (fx80::is_zero(r)) r = fx80::zero(fx80::neg(a) && (fx80::is_zero(a) || fx80::is_inf(a)));
+      break;
+    }
+    case UISA_FTST: r = a; break;
+    default: failf(R_UNSUPPORTED_UOP, "FP op %u", u.op); return;
+    }
+  }
+  fpsr = fp_post((fpsr & ~0x0f000000u) | (u.op == UISA_FCMP ? fp_cc(r) & ~(1u << 25) : fp_cc(r)), exc);
+  csr[0x22] = gpc_insn;
+  csr[0x24] = 1;
+  if (o.fpregs & 1) F[u.rd & 15] = r;
 }
 
 void Machine::base(const uisa_fuop &u, uint32_t a, uint32_t b, uint32_t IMM) {
@@ -463,6 +549,7 @@ bool Machine::guest_write(const uisa_fuop &u) const {
       (u.imm & 0xff) != 0x23)
     return true;
   if (o.unit == UNIT_FPU && (o.fpregs & 1) && u.rd < 8) return true;   // FP0-FP7
+  if (o.sets_fpsr) return true;
   return false;
 }
 
@@ -612,6 +699,7 @@ Flow select_flow(uint16_t cur_op, uint16_t sr, uint32_t pc, Mem &mem) {
   f.uops = &FLOW_UOPS[FLOW_START[cur_op]];
   f.len = FLOW_LEN[cur_op];
   f.xreg = f.xreg2 = 0;
+  f.fop = 0;
   f.ilen = FLOW_ILEN[cur_op];
   f.mc_entry = MC_ENTRY[cur_op];
   if (XSEL_INDEX[cur_op] < 0) return f;
@@ -673,6 +761,21 @@ Flow select_flow(uint16_t cur_op, uint16_t sr, uint32_t pc, Mem &mem) {
     }
     return f;
   }
+  // the FPU: by the command word's class and format; FPn is bits 9:7, FPm bits
+  // 12:10, and the op bits 6:0's
+  if ((cur_op & 0xffc0) == 0xf200 && mem.ifetch(pc + 2, 2, e)) {
+    const uint32_t cls = e >> 13, fmt = (e >> 10) & 7;
+    const bool cr = cls == 2 && fmt == 7;
+    int v = cls == 0 ? 7 : cls == 2 ? 8 + (int)fmt : cls == 3 && fmt != 7 ? (int)fmt : -1;
+    if ((cls == 0 || cls == 2) && !cr && !FP_OPMODE[e & 0x7f]) v = -1;
+    if (v >= 0 && XSEL_LEN[XSEL_INDEX[cur_op] * XSEL_NV + v]) {
+      pick(XSEL_INDEX[cur_op] * XSEL_NV + v);
+      f.xreg = (e >> 7) & 7;
+      f.xreg2 = fmt;
+      f.fop = cls == 3 || cr ? 0 : FP_OPMODE[e & 0x7f];
+    }
+    return f;
+  }
   // MOVES in supervisor state: load into Dn, load into An, or store
   // (size 3 in this opword range is CAS.L, above)
   if ((cur_op & 0xff00) == 0x0e00 && (sr & 0x2000) && mem.ifetch(pc + 2, 2, e)) {
@@ -702,14 +805,15 @@ void setup(Machine &m, Mem &mem, uint16_t op, const uisa_m68k_state &pre) {
   m.V = (pre.sr >> 1) & 1; m.C = pre.sr & 1;
   m.U = false;
   m.locked = false;
-  memset(m.F, 0, sizeof m.F);
+  for (auto &f : m.F) f = fx80::num_t();
   m.fp_valid = pre.fp_valid == UISA_FP_VALID;
   if (m.fp_valid) {
-    for (int i = 0; i < 8; i++) m.F[i] = pre.fp[i];
+    for (int i = 0; i < 8; i++) { m.F[i].se = pre.fp[i].se; m.F[i].m = pre.fp[i].m; }
     m.csr[0x20] = pre.fpcr;
     m.csr[0x21] = pre.fpsr;
     m.csr[0x22] = pre.fpiar;
     m.csr[0x24] = pre.fpused;
+    for (int i = 0; i < 4; i++) m.F[12 + i].m = pre.fpt[i];
   }
   m.cur_op = op;
   m.gpc_insn = pre.pc;
@@ -731,6 +835,10 @@ uint32_t exec_flow(Machine &m, const Flow &f) {
       if (x.rd == G_XREG2) x.rd = (uint8_t)f.xreg2;
       if (x.rs1 == G_XREG2) x.rs1 = (uint8_t)f.xreg2;
       if (x.rs2 == G_XREG2) x.rs2 = (uint8_t)f.xreg2;
+      if (f.fop && x.op == UISA_FADD_R) {             // ... and op
+        x.op = f.fop;
+        if (!(OPS[x.op].fpregs & 4)) x.rs1 = x.rs2;   // one operand
+      }
       if (x.op == UISA_GFAULT || x.op == UISA_GFAULTR) {
         // a decode-time exception (ILLEGAL, LINE-A, LINE-F flows): the
         // instruction does not retire; the frame stacks its own PC
@@ -791,11 +899,12 @@ void writeback(const Machine &m, uint32_t model_pc, uisa_m68k_state &s) {
   for (int i = 0; i < UISA_CTL_NUM; i++) s.ctl[i] = m.csr[i];
   if (m.fp_valid) {
     s.fp_valid = UISA_FP_VALID;
-    for (int i = 0; i < 8; i++) s.fp[i] = m.F[i];
+    for (int i = 0; i < 8; i++) { s.fp[i].se = m.F[i].se; s.fp[i].m = m.F[i].m; }
     s.fpcr = m.csr[0x20];
     s.fpsr = m.csr[0x21];
     s.fpiar = m.csr[0x22];
     s.fpused = m.csr[0x24];
+    for (int i = 0; i < 4; i++) s.fpt[i] = m.F[12 + i].m;
   }
 }
 
@@ -814,7 +923,7 @@ int compare_regs(const Machine &m, const uisa_m68k_state &post, uint32_t model_p
     if (i != active_stack(post.sr) && m.csr[i] != post.ctl[i]) return R_MISMATCH_CTL;
   if (m.fp_valid && post.fp_valid == UISA_FP_VALID) {
     for (int i = 0; i < 8; i++)
-      if (m.F[i] != post.fp[i]) return R_MISMATCH_FP;
+      if (m.F[i].se != post.fp[i].se || m.F[i].m != post.fp[i].m) return R_MISMATCH_FP;
     if (m.csr[0x20] != post.fpcr || m.csr[0x21] != post.fpsr || m.csr[0x22] != post.fpiar ||
         m.csr[0x24] != post.fpused)
       return R_MISMATCH_FP;

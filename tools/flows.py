@@ -26,6 +26,7 @@ word, see `bitfield:` in flows.yaml) also use:
   {dx@k}                                 the data register in bits 14:12
   {rn@k}                                 the general register in bits 15:12 (MOVEC)
   {dh@k}                                 the data register in bits 2:0 (MULx.L Dh)
+  {fn@k} {fm@k}                          the FP registers in bits 9:7 and 12:10
   {kind@k|bf}                            the reference plus offset / 8
   ...+N                                  any reference plus a constant
 """
@@ -49,7 +50,7 @@ SIZE_BITS = {"B": 8, "W": 16, "L": 32}
 SAMPLE = {"d16": "8", "d8": "4", "abs.W": "64", "abs.L": "64", "imm.B": "5", "imm.W": "5",
           "imm.L": "5", "br.W": "6", "br.L": "6", "pc16": "6", "pc8": "6", "xn": "d1",
           "bfb": "0", "bfm1": "8", "bfm2": "8", "bfm3": "8", "bfm4": "8", "bfr": "8", "bfi": "8",
-          "bfw": "8", "dx": "d1", "rn": "a1", "dh": "d2"}
+          "bfw": "8", "dx": "d1", "rn": "a1", "dh": "d2", "fn": "f1", "fm": "f2"}
 RUNTIME = re.compile(r"\{([A-Za-z0-9.]+)@(\d+)(?:\|bf)?\}(?:\+\d+)?")
 BF_OPS = ["BFTST", "BFEXTU", "BFCHG", "BFEXTS", "BFCLR", "BFFFO", "BFSET", "BFINS"]
 BF_MODES = {2: "(An)", 5: "(d16,An)", 6: "(d8,An,Xn)"}
@@ -510,6 +511,51 @@ class Expander:
         return [Flow("pla", cp + [self.subst(m["bump"], {"{R}": ax}), self.subst(m["bump"], {"{R}": "{rn@2}"})]),
                 Flow("pla", cp + [self.subst(m["bump"], {"{R}": ax})])]
 
+    FPU_MODES = ("Dn", "(An)", "(An)+", "-(An)", "(d16,An)", "(d8,An,Xn)", "abs.W", "abs.L", "(d16,PC)", "(d8,PC,Xn)")
+
+    def fpu_variants(self, op):
+        """FPU-gen flows by {class 2 (a source, not a store), format}: a source
+        is 8 + the format, a store the format; register to register is 7,
+        FMOVECR 15."""
+        if op & 0xFFC0 != 0xF200:
+            return None
+        src = (m68kdec.decode(op).dst, op & 7)
+        if src[0] not in self.FPU_MODES:
+            return None
+        t, m = self.t, self.f["fpu"]
+        # an extended operand's third word is in x26: with the address in x30, a
+        # post-indexed address's index still has a free temp (of x27-x30)
+        b = {"{V}": t["t0"], "{W}": t["t1"], "{T}": "x26", "{FPn}": "{fn@2}", "{FPm}": "{fm@2}", "{Dn}": "d%d" % (op & 7)}
+        out = [None] * 16
+        def put(k, uops):
+            out[k] = Flow("pla", [self.subst(x, b) for x in uops])
+        if src[0] == "Dn":
+            for k, f in enumerate(m["formats"]):
+                if f in m["dn"]:
+                    cvt = [x if m["dn"][f] else x.replace("{V}", "{Dn}") for x in m["cvt"][f]]
+                    put(8 + k, m["dn"][f] + cvt + [m["op_mem"]])
+                    put(k, m["out"][f] + [m["out_dn"][f], "fexc"])
+            put(7, [m["op_reg"]])
+            put(15, m["movecr"])
+            return out
+        for k, f in enumerate(m["formats"]):
+            if f == "P":
+                continue
+            n = m["size"][f]
+            pre, _, base, disp, post, _ = self.fragment("src", src, {1: "B", 2: "W"}.get(n, "L"), t["t2"], t["t3"], 4)
+            if n > 4:      # the size a -(An) / (An)+ steps by
+                pre = [re.sub(r"(a\d, a\d, -)4$", r"\g<1>%d" % n, x) for x in pre]
+                post = [re.sub(r"(a\d, a\d, )4$", r"\g<1>%d" % n, x) for x in post]
+            def at(o):
+                return "%s(%s)" % (disp if o == 0 else str(o) if disp == "0" else "%s+%d" % (disp, o), base)
+            regs = ["{V}", "{W}", "{T}"][:max(1, n // 4)]
+            ld = {1: "ld.8s", 2: "ld.16s"}.get(n, "ld.32")
+            put(8 + k, pre + ["%s.gd %s, %s" % (ld, r, at(4 * i)) for i, r in enumerate(regs)] + m["cvt"][f] + [m["op_mem"]] + post)
+            if "PC" not in src[0]:
+                put(k, m["out"][f] + pre + ["st.%d.gd %s, %s" % (min(32, 8 * n), r, at(4 * i)) for i, r in enumerate(regs)] +
+                    ["fexc"] + post)
+        return out
+
     def xsel_variants(self, op):
         """Second-level-decode flows of an opword as a list indexed by variant
         (None where millicode runs), or None if the opword has none."""
@@ -520,7 +566,7 @@ class Expander:
         if mv:
             return [mv[k] for k in range(16)]
         return (self.sr_variants(op) or self.mull_variants(op) or self.divl_variants(op) or self.moves_variants(op)
-                or self.cas_variants(op) or self.move16_variants(op))
+                or self.cas_variants(op) or self.move16_variants(op) or self.fpu_variants(op))
 
     @staticmethod
     def subst(line, b):
@@ -633,6 +679,10 @@ def labeled_variants(ex, op):
     for n, v in enumerate(ex.divl_variants(op) or []):
         if v:
             out.append(("%s 32-bit dividend%s" % ("signed" if n & 2 else "unsigned", ", quotient only" if n & 4 else ""), v, False))
+    for n, v in enumerate(ex.fpu_variants(op) or []):
+        if v:
+            f = ex.f["fpu"]["formats"]
+            out.append(("FPm,FPn" if n == 7 else "FMOVECR" if n == 15 else "<ea>.%s,FPn" % f[n - 8] if n > 7 else "FPn,<ea>.%s" % f[n], v, False))
     for n, v in enumerate(ex.sr_variants(op) or []):
         what = ("; new S = 1", "; new S = 0")[n] if op == 0x46FC else ""
         out.append(("S = 1, M = 0%s" % what, v, False))

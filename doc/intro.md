@@ -180,46 +180,39 @@ frame.
 
 ## Floating point
 
-The FP extension (major 48, `FP`) gives the core's double-precision FPU to
-millicode. FP registers are a namespace of their own: `f0`-`f7` hold the
-guest's FP0-FP7 as IEEE doubles, `f8`-`f15` are millicode temporaries. An FP
-op names them in the same 6-bit register fields; the spec lists which fields
-of an op are FP (`fp: [rd, rs1, rs2]`), and the decoder carries that as
-`fpregs`. The ops:
+The FP extension (major 48, `FP`) is a 68040's FPU with 80-bit registers. FP
+registers are a namespace of their own: `f0`-`f7` hold the guest's FP0-FP7,
+`f8`-`f15` are millicode temporaries. An FP op names them in the same 6-bit
+register fields; the spec lists which fields of an op are FP
+(`fp: [rd, rs1, rs2]`), and the decoder carries that as `fpregs`. The ops:
 
-- `fadd.d fsub.d fmul.d fdiv.d fsqrt.d`, `fmul.s fdiv.s` (singles in bits
-  31:0), `fcvt.s.d fcvt.d.s`: IEEE 754 under the FPCR's rounding mode (CSR
-  `fpcr` bits 5:4, the 68k's order), denormals in full, tininess before
-  rounding with UF for every tiny result (exact or not: the 68881's UNFL),
-  and the 68881's NaN rules (rs1's NaN, else rs2's, quieted; the default NaN
-  all ones, 0x7fffffffffffffff). Each ORs the IEEE
-  exceptions it raises into CSR `fflags` (NV DZ OF UF NX); a read of `fflags`
-  sees every older FP op's.
-- `fmov.d fneg.d fabs.d`: bit copies, no exceptions.
-- `fsethi fsetlo` (an x register into half of an FP register, the other half
-  kept) and `fgethi fgetlo` (half of an FP register into an x register): the
-  only paths between the files. Memory never holds FP registers directly:
-  millicode loads and stores them as integers, so misaligned, uncached and
-  faulting operands take the integer paths' mechanisms.
+- The arithmetic: `fadd fsub fmul fdiv fsqrt fround fneg fabs`, each as `.r`
+  (the FPCR's rounding precision), `.s` or `.d`, and `fscale fsglmul fsgldiv
+  fint fintrz fgetexp fgetman fcmp ftst fmovecr`. The result is computed
+  exactly and rounded once. Each is a whole 68k instruction's effect on the
+  FPSR (`sets: fpsr`): the condition codes, the exception byte, the accrued
+  byte. The 68881's NaN rules hold: rs1's NaN, else rs2's, quieted; the
+  default NaN is all ones.
+- Conversions of a loaded operand, all exact: `fcvt.x.l fcvt.x.s fcvt.x.d`.
+- Conversions for a store: `fcvt.l.x fcvt.w.x fcvt.b.x fcvt.s.x fcvt.d.x
+  fcvt.x.x`. Their exceptions go to CSR `fflags` (`sets: fflags`), so that a
+  store that faults leaves the FPSR alone; `fexc` posts them after it.
+- Raw moves, which raise nothing: `fmov.x`; `fsethi fsetlo` (x registers to an
+  FP register) and `fgetex fgethi fgetlo` (back). Memory never holds FP
+  registers directly: millicode loads and stores them as integers, so
+  misaligned, uncached and faulting operands take the integer paths'
+  mechanisms.
 
-These are the semantics of q800sim's FPU (Berkeley SoftFloat-3 binary64
-with the 68881's NaN and underflow rules), which is the reference: the
-68881's 80-bit values exist only in memory, converted by millicode at
-FMOVE.X / FMOVEM.X (`millicode/fpd_num.h`, q800sim's `to_d` / `from_d`
-exactly). `millicode/fpd.c` implements FPU-gen, FScc / FDBcc / FTRAPcc,
-FBcc, FSAVE and FRESTORE on them (see its header): NaN operands are handled
-in software before any FP op runs, as q800sim does before calling
-SoftFloat. The transcendentals, FMOD / FREM, FSINCOS and packed decimal
+`model/fx80.hh` (q800sim's file) defines the arithmetic, and
+`model/uisa_machine.cc` `fpop` the NaN rules and the FPSR.
+`millicode/fpd.c` implements FPU-gen, FScc / FDBcc / FTRAPcc, FBcc, FSAVE and
+FRESTORE on them. The transcendentals, FMOD / FREM, FSINCOS and packed decimal
 trap to the operating system's software, as on a 68040 (vectors 11 and 55,
-FSAVE's frames for them). Extended precision is double everywhere:
-every load of an extended value is rounded to a double (FMOVE.X to nearest,
-FMOVEM.X with the FPCR's rounding mode, as q800sim). CSRs `fpcr fpsr fpiar` are the 68881's registers; `fpused` is the
-FSAVE frame state (null until the FPU is used; what a trap left for it).
+FSAVE's frames for them). CSRs `fpcr fpsr fpiar` are the 68881's registers;
+`fpused` is the FSAVE frame state (null until the FPU is used; what a trap left
+for it). `tests/fpd/test_fpd.cc` compares random FPU instructions with
+q800sim's interpreter.
 
-The model (`model/uisa_machine.cc` `fpop`) computes the FP ops with the
-host's arithmetic and fenv, the NaN rules applied explicitly; its flags are
-an AArch64 host's (tininess before rounding), plus UF for an exact subnormal
-result.
 `uisa_m68k_state` carries the FPU when `fp_valid` says so; without it the
 engine and the shadow leave coprocessor-1 instructions to the host.
 
@@ -229,8 +222,7 @@ engine and the shadow leave coprocessor-1 instructions to the host.
 - Whether the 68040 table walk is hardware (from the rv64core/superdupersparc
   walker) or a millicode TLB refill using `probe` and a TLB-write operation
   not yet defined here.
-- The FP extension's majors 49-52 stay reserved. Extended precision stays
-  double (decided 2026-11-20: no floatx80 soft-float). Exceptions the FPCR
+- The FP extension's majors 49-52 stay reserved. Exceptions the FPCR
   enables (vectors 48-54) are not taken yet.
 - Exact N and V results of the BCD ops, which the 68040 leaves undefined;
   match the reference model (Previous) once co-simulation runs.

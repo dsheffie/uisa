@@ -138,7 +138,7 @@ def main():
         noreturn = cti in NORETURN_CTI or v.mnemonic in NORETURN_NAMES
         side = (not has_result or bool(v.attrs.get("writes_flags")) or v.kind in ("load", "store", "probe")
                 or v.attrs.get("serialize") or v.attrs.get("store_bytes") or cti is not None or noreturn
-                or ("rd" in spec.fp_fields(v)))
+                or ("rd" in spec.fp_fields(v)) or v.attrs.get("sets"))
         name = "__" + v.mnemonic.replace(".", "_")
         asm = v.mnemonic + ((" " + ", ".join(tmpl)) if tmpl else "")
         argr = ", ".join("{%d, %d, %d}" % r for r in rng) or "{0, 0, 1}"

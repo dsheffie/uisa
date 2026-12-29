@@ -168,7 +168,7 @@ class Spec:
                           imm_max=op.get("imm_max"),
                           reads_flags=self._flag_resources(op.get("reads_flags", [])),
                           writes_flags=self._flag_resources(op.get("writes_flags", [])),
-                          fp=tuple(op.get("fp", [])),
+                          fp=tuple(op.get("fp", [])), sets=op.get("sets"),
                           major=op["major"], family=op.get("family", op.get("name")))
             for f in op.get("fp", []):
                 if f not in ("rd", "rs1", "rs2") or f not in op["asm"]:

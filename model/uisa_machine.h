@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "fx80.hh"
 #include "uisa_shadow.h"   // uisa_m68k_state, UISA_CTL_*
 
 namespace uisa_model {
@@ -74,9 +75,9 @@ struct Machine {
   Mem *mem = nullptr;
   uint32_t R[64];
   uint32_t csr[256];
-  // the FP registers f0-f15 (spec `fp_regs`): f0-f7 the guest's FP0-FP7 as
-  // IEEE doubles, f8-f15 millicode temporaries
-  uint64_t F[16];
+  // the FP registers f0-f15 (spec `fp_regs`): f0-f7 the guest's FP0-FP7,
+  // f8-f15 millicode temporaries
+  fx80::num_t F[16];
   // the host state carries the FPU (uisa_m68k_state fp_valid)
   bool fp_valid = false;
   bool N, Z, V, C, X;
@@ -159,6 +160,7 @@ struct Flow {
   const uisa_fuop *uops;
   int len;
   uint32_t xreg, xreg2;   // G_XREG / G_XREG2 substitutions
+  uint16_t fop;           // an FPU flow's op, for its fadd.r (0: not an FPU flow)
   int ilen;               // instruction length without full-format extension words
   int32_t mc_entry;       // millicode routine (K_MILLICODE), or < 0 if none
 };

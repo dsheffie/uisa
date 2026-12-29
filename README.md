@@ -12,6 +12,6 @@ Thank you to the people whose work this learned from:
   and **ARAnyM** (Milan Jurik).  Previous was the reference the millicode was first
   checked against, instruction by instruction, and showed us which instructions
   NeXTSTEP really uses.
-- John R. Hauser for **Berkeley SoftFloat**, which the FPU millicode is tested against.
+- John R. Hauser for **Berkeley SoftFloat**, which the FPU millicode was first tested against.
 - Leonardo de Moura, Nikolaj Bjørner and the **Z3** developers: the compiler's
   register allocator is built on it.

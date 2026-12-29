@@ -40,7 +40,7 @@ reg_classes:
 # FP registers: a namespace of their own, named only by the fields an FP op
 # lists in `fp` (the same 6-bit specifiers; values 16-63 are reserved).
 fp_regs:
-  - {prefix: f, base: 0, count: 8, desc: "The guest's FP0-FP7, held as IEEE doubles (the 68881's 80-bit values are converted at the memory boundary: FMOVE.X, FMOVEM.X)."}
+  - {prefix: f, base: 0, count: 8, desc: "The guest's FP0-FP7, 80 bits each: sign, 15-bit exponent, 64-bit significand."}
   - {prefix: f, base: 8, count: 8, first: 8, desc: "Millicode FP temporaries f8-f15. Not preserved across gexit."}
 
 # Renamed flag resources. X is renamed separately from NZVC so that ops that
@@ -326,35 +326,70 @@ base_ops:
   - {name: brk, title: "Breakpoint",     major: SYS, fn: 15, fmt: S, asm: [imm], unit: sys, serialize: true, desc: "Debug breakpoint."}
 
   # --- floating point (major FP; `fp` names the fields that are FP registers,
-  # f0-f15 of their own namespace: spec `fp_regs`). The arithmetic is IEEE 754
-  # binary64 / binary32 with default exception handling, the rounding mode the
-  # FPCR's (CSR fpcr bits 5:4, 68k order: 0 nearest, 1 toward zero, 2 toward
-  # -inf, 3 toward +inf), denormals in full (gradual underflow, no flush),
-  # tininess detected before rounding, underflow (UF) raised for every tiny
-  # result, exact or not, and the 68881's NaN rules: with a NaN operand the
-  # result is rs1's NaN, else rs2's, quieted (a signaling one raises invalid);
-  # an invalid operation on non-NaN operands gives the default NaN, all ones:
-  # 0x7fffffffffffffff (single 0x7fffffff). A single occupies bits 31:0 of its
-  # register; an op with a single result writes bits 63:32 zero. Every
-  # arithmetic and conversion op ORs the IEEE exceptions it raises into CSR
-  # fflags; the moves and sign ops raise none. (q800sim's FPU is SoftFloat-3
-  # under the same rules: spec FP section in doc/intro.md.) No FP op traps.
-  - {name: fadd.d, title: "FP Add Double", major: FP, fn: 0, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, desc: "fd = fs1 + fs2 (binary64)."}
-  - {name: fsub.d, title: "FP Subtract Double", major: FP, fn: 1, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, desc: "fd = fs1 - fs2."}
-  - {name: fmul.d, title: "FP Multiply Double", major: FP, fn: 2, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, desc: "fd = fs1 * fs2."}
-  - {name: fdiv.d, title: "FP Divide Double", major: FP, fn: 3, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, desc: "fd = fs1 / fs2 (the shared iterative divider)."}
-  - {name: fsqrt.d, title: "FP Square Root Double", major: FP, fn: 4, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, desc: "fd = sqrt(fs1) (the shared iterative divider)."}
-  - {name: fmul.s, title: "FP Multiply Single", major: FP, fn: 5, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, desc: "fd = fs1 * fs2 (binary32, operands and result in bits 31:0)."}
-  - {name: fdiv.s, title: "FP Divide Single", major: FP, fn: 6, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, desc: "fd = fs1 / fs2 (binary32)."}
-  - {name: fcvt.s.d, title: "FP Convert Double to Single", major: FP, fn: 7, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, desc: "fd = fs1 rounded to binary32 (overflow, underflow, inexact; a NaN keeps its sign and payload top, quieted)."}
-  - {name: fcvt.d.s, title: "FP Convert Single to Double", major: FP, fn: 8, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, desc: "fd = the binary32 in fs1 widened to binary64 (exact; a signaling NaN is quieted and raises invalid)."}
-  - {name: fmov.d, title: "FP Move", major: FP, fn: 9, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, desc: "fd = fs1, all 64 bits. No exceptions."}
-  - {name: fneg.d, title: "FP Negate", major: FP, fn: 10, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, desc: "fd = fs1 with bit 63 inverted (NaNs too). No exceptions."}
-  - {name: fabs.d, title: "FP Absolute Value", major: FP, fn: 11, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, desc: "fd = fs1 with bit 63 cleared (NaNs too). No exceptions."}
-  - {name: fsethi, title: "FP Set High Word", major: FP, fn: 16, fmt: R, asm: [rd, rs1], fp: [rd], reads_rd: true, unit: fpu, desc: "fd[63:32] = rs1; fd[31:0] keeps its value (fd is a source). An integer-to-FP move."}
-  - {name: fsetlo, title: "FP Set Low Word", major: FP, fn: 17, fmt: R, asm: [rd, rs1], fp: [rd], reads_rd: true, unit: fpu, desc: "fd[31:0] = rs1; fd[63:32] keeps its value (fd is a source)."}
-  - {name: fgethi, title: "FP Get High Word", major: FP, fn: 18, fmt: R, asm: [rd, rs1], fp: [rs1], unit: fpu, desc: "rd = fs1[63:32]. An FP-to-integer move."}
-  - {name: fgetlo, title: "FP Get Low Word", major: FP, fn: 19, fmt: R, asm: [rd, rs1], fp: [rs1], unit: fpu, desc: "rd = fs1[31:0]."}
+  # f0-f15 of their own namespace: spec `fp_regs`). The arithmetic is the
+  # 68040's, on 80-bit registers: every result is computed exactly and rounded
+  # once, to the precision of the op's suffix (.r the FPCR's bits 7:6, .s, .d,
+  # whose exponent range applies too) in the FPCR's mode (bits 5:4: 0 nearest,
+  # 1 toward zero, 2 toward -inf, 3 toward +inf). model/fx80.hh is the
+  # definition. Denormals and unnormals are operands like any other. With a NaN
+  # operand the result is rs1's NaN, else rs2's, quieted, not rounded (SNAN for
+  # a signaling one); an invalid operation gives the default NaN, all ones.
+  # An op with `sets: fpsr` is a whole 68k instruction's effect on the FPSR: the
+  # condition codes of its result, the exception byte replaced by its own, the
+  # accrued byte ORed; it also puts the 68k instruction's address in the FPIAR
+  # and 1 in CSR fpused. One with `sets: fflags` puts its exceptions, in the
+  # FPSR's bit positions, into CSR fflags instead (fexc posts them, as an op
+  # with `sets: fpsr`, once the store is done). Other ops raise nothing. No FP op traps.
+  - {name: fadd.r, title: "FP Add", major: FP, fn: 0, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 + fs2, rounded once at the FPCR's precision."}
+  - {name: fadd.s, title: "FP Add Single", major: FP, fn: 1, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 + fs2, rounded once at single precision."}
+  - {name: fadd.d, title: "FP Add Double", major: FP, fn: 2, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 + fs2, rounded once at double precision."}
+  - {name: fsub.r, title: "FP Subtract", major: FP, fn: 4, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 - fs2, rounded once at the FPCR's precision."}
+  - {name: fsub.s, title: "FP Subtract Single", major: FP, fn: 5, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 - fs2, rounded once at single precision."}
+  - {name: fsub.d, title: "FP Subtract Double", major: FP, fn: 6, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 - fs2, rounded once at double precision."}
+  - {name: fmul.r, title: "FP Multiply", major: FP, fn: 8, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 * fs2, rounded once at the FPCR's precision."}
+  - {name: fmul.s, title: "FP Multiply Single", major: FP, fn: 9, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 * fs2, rounded once at single precision."}
+  - {name: fmul.d, title: "FP Multiply Double", major: FP, fn: 10, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 * fs2, rounded once at double precision."}
+  - {name: fdiv.r, title: "FP Divide", major: FP, fn: 12, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 / fs2 (the iterative divider), rounded once at the FPCR's precision."}
+  - {name: fdiv.s, title: "FP Divide Single", major: FP, fn: 13, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 / fs2 (the iterative divider), rounded once at single precision."}
+  - {name: fdiv.d, title: "FP Divide Double", major: FP, fn: 14, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 / fs2 (the iterative divider), rounded once at double precision."}
+  - {name: fsqrt.r, title: "FP Square Root", major: FP, fn: 16, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = sqrt(fs1) (the iterative divider), rounded once at the FPCR's precision."}
+  - {name: fsqrt.s, title: "FP Square Root Single", major: FP, fn: 17, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = sqrt(fs1) (the iterative divider), rounded once at single precision."}
+  - {name: fsqrt.d, title: "FP Square Root Double", major: FP, fn: 18, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = sqrt(fs1) (the iterative divider), rounded once at double precision."}
+  - {name: fround.r, title: "FP Round", major: FP, fn: 20, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = fs1 (FMOVE), rounded once at the FPCR's precision."}
+  - {name: fround.s, title: "FP Round Single", major: FP, fn: 21, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = fs1 (FMOVE), rounded once at single precision."}
+  - {name: fround.d, title: "FP Round Double", major: FP, fn: 22, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = fs1 (FMOVE), rounded once at double precision."}
+  - {name: fneg.r, title: "FP Negate", major: FP, fn: 24, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = -fs1, rounded once at the FPCR's precision."}
+  - {name: fneg.s, title: "FP Negate Single", major: FP, fn: 25, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = -fs1, rounded once at single precision."}
+  - {name: fneg.d, title: "FP Negate Double", major: FP, fn: 26, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = -fs1, rounded once at double precision."}
+  - {name: fabs.r, title: "FP Absolute Value", major: FP, fn: 28, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = |fs1|, rounded once at the FPCR's precision."}
+  - {name: fabs.s, title: "FP Absolute Value Single", major: FP, fn: 29, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = |fs1|, rounded once at single precision."}
+  - {name: fabs.d, title: "FP Absolute Value Double", major: FP, fn: 30, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = |fs1|, rounded once at double precision."}
+  - {name: fscale, title: "FP Scale", major: FP, fn: 32, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 * 2^n, n = fs2 chopped to an integer, at the FPCR's precision."}
+  - {name: fsglmul, title: "FP Single Multiply", major: FP, fn: 36, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 * fs2, the significands truncated to 24 bits, the product rounded to 24 in the extended range (FSGLMUL)."}
+  - {name: fsgldiv, title: "FP Single Divide", major: FP, fn: 37, fmt: R, asm: [rd, rs1, rs2], fp: [rd, rs1, rs2], unit: fpu, sets: fpsr, desc: "fd = fs1 / fs2, as fsglmul (FSGLDIV; the iterative divider)."}
+  - {name: fint, title: "FP Round to Integer", major: FP, fn: 38, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = fs1 rounded to an integral value in the FPCR's mode; the precision is always extended."}
+  - {name: fintrz, title: "FP Round to Integer, Toward Zero", major: FP, fn: 39, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = fs1 chopped to an integral value; always extended."}
+  - {name: fgetexp, title: "FP Get Exponent", major: FP, fn: 40, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = fs1's unbiased exponent; always extended."}
+  - {name: fgetman, title: "FP Get Mantissa", major: FP, fn: 41, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = fs1's significand, in [1, 2) with its sign; always extended."}
+  - {name: fcmp, title: "FP Compare", major: FP, fn: 42, fmt: R, asm: [rs1, rs2], fp: [rs1, rs2], unit: fpu, sets: fpsr, desc: "The condition codes of fs1 - fs2 (N, Z, NAN; I is cleared); no flag but SNAN."}
+  - {name: ftst, title: "FP Test", major: FP, fn: 43, fmt: R, asm: [rs1], fp: [rs1], unit: fpu, sets: fpsr, desc: "The condition codes of fs1; no flag but SNAN."}
+  - {name: fmovecr, title: "FP Move Constant", major: FP, fn: 44, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = the 68881's constant at ROM offset fs1[6:0] (the low bits of its significand), its significand rounded to the FPCR's precision in the extended range."}
+  - {name: fexc, title: "FP Post Exceptions", major: FP, fn: 45, fmt: R, asm: [], fp: [], unit: fpu, sets: fpsr, desc: "The FPSR exception byte = CSR fflags's (the last conversion for a store), ORed into the accrued exceptions as the 68881 does; the condition codes keep their value."}
+  - {name: fmov.x, title: "FP Move", major: FP, fn: 48, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, desc: "fd = fs1, all 80 bits; the FPSR is not touched."}
+  - {name: fsethi, title: "FP Set High Words", major: FP, fn: 49, fmt: R, asm: [rd, rs1, rs2], fp: [rd], unit: fpu, desc: "fd = {sign and exponent rs1[31:16], significand rs2:0}: the first two longwords of an extended value in memory."}
+  - {name: fsetlo, title: "FP Set Low Word", major: FP, fn: 50, fmt: R, asm: [rd, rs1], fp: [rd], unit: fpu, reads_rd: true, desc: "fd's significand[31:0] = rs1; the rest keeps its value (fd is a source)."}
+  - {name: fgetex, title: "FP Get Exponent Word", major: FP, fn: 51, fmt: R, asm: [rd, rs1], fp: [rs1], unit: fpu, desc: "rd = {sign and exponent of fs1, 16 zeros}: the first longword of an extended value in memory."}
+  - {name: fgethi, title: "FP Get High Word", major: FP, fn: 52, fmt: R, asm: [rd, rs1], fp: [rs1], unit: fpu, desc: "rd = fs1's significand[63:32]."}
+  - {name: fgetlo, title: "FP Get Low Word", major: FP, fn: 53, fmt: R, asm: [rd, rs1], fp: [rs1], unit: fpu, desc: "rd = fs1's significand[31:0]."}
+  - {name: fcvt.x.l, title: "FP Convert Integer", major: FP, fn: 56, fmt: R, asm: [rd, rs1], fp: [rd], unit: fpu, desc: "fd = the 32-bit integer rs1 (exact)."}
+  - {name: fcvt.x.s, title: "FP Convert Single", major: FP, fn: 57, fmt: R, asm: [rd, rs1], fp: [rd], unit: fpu, desc: "fd = the single rs1 (exact; a NaN keeps its payload, signaling or not)."}
+  - {name: fcvt.x.d, title: "FP Convert Double", major: FP, fn: 58, fmt: R, asm: [rd, rs1, rs2], fp: [rd], unit: fpu, desc: "fd = the double rs1:rs2 (exact, as fcvt.x.s)."}
+  - {name: fcvt.l.x, title: "FP Convert to 32-bit Integer", major: FP, fn: 60, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fflags, desc: "fd's significand[63:32] = fs1 rounded in the FPCR's mode to 32 bits, saturated (OPERR), sign-extended (fgethi reads it); a NaN gives the top bits of its quieted significand."}
+  - {name: fcvt.w.x, title: "FP Convert to 16-bit Integer", major: FP, fn: 61, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fflags, desc: "fd's significand[63:32] = fs1 rounded in the FPCR's mode to 16 bits, saturated (OPERR), sign-extended (fgethi reads it); a NaN gives the top bits of its quieted significand."}
+  - {name: fcvt.b.x, title: "FP Convert to 8-bit Integer", major: FP, fn: 62, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fflags, desc: "fd's significand[63:32] = fs1 rounded in the FPCR's mode to 8 bits, saturated (OPERR), sign-extended (fgethi reads it); a NaN gives the top bits of its quieted significand."}
+  - {name: fcvt.s.x, title: "FP Convert to Single", major: FP, fn: 63, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fflags, desc: "fd's significand[63:32] = fs1 rounded to single, its 32-bit image (fgethi reads it); a NaN is quieted and truncated."}
+  - {name: fcvt.d.x, title: "FP Convert to Double", major: FP, fn: 64, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fflags, desc: "fd's significand = fs1 rounded to double, as its 64-bit image (fgethi, fgetlo read it); a NaN is quieted and truncated."}
+  - {name: fcvt.x.x, title: "FP Convert for a Store", major: FP, fn: 65, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fflags, desc: "fd = fs1 as FMOVE.X stores it: normalized, a NaN quieted."}
 
 # ---------------------------------------------------------------------------
 # Memory operations. Big-endian. The `sp` field selects the address space;
@@ -915,8 +950,8 @@ csrs:
   - {num: 0x0e, name: msp,   desc: "Inactive master stack pointer."}
   - {num: 0x20, name: fpcr,  desc: "68881 FPCR: exception enables 15:8, rounding precision 7:6, rounding mode 5:4 (the FP ops' dynamic rounding mode). All 32 bits are kept (millicode masks what a 68k FMOVE writes)."}
   - {num: 0x21, name: fpsr,  wmask: 0x0ffffff8, desc: "68881 FPSR: condition codes 27:24, quotient 23:16, exception status 15:8, accrued exceptions 7:3."}
-  - {num: 0x22, name: fpiar, desc: "68881 FPIAR: the address of the last FP instruction that set it."}
-  - {num: 0x23, name: fflags, wmask: 0x0000001f, desc: "IEEE exceptions accrued by the FP ops: NV 4, DZ 3, OF 2, UF 1, NX 0. Every FP arithmetic or conversion op ORs in what it raises; a read sees every older FP op's flags (an implementation orders it after them)."}
+  - {num: 0x22, name: fpiar, desc: "68881 FPIAR: the address of the last FP instruction that set it (the FP ops with `sets: fpsr` do)."}
+  - {num: 0x23, name: fflags, wmask: 0x0000ff00, desc: "The exceptions of the last FP conversion for a store, in the FPSR exception byte's bits (SNAN 14, OPERR 13, OVFL 12, UNFL 11, INEX2 9). Written by every op with sets fflags; a read sees every older FP op's."}
   - {num: 0x24, name: fpused, wmask: 0x0000000f, desc: "Bit 0: the FPU has been used since its last reset (68040 FSAVE: an idle frame; clear: a null frame). Bits 3:1: what the next FSAVE reports, cleared by the next FP instruction: 1 an unimplemented operation, 2 an unsupported data type, 3 its source is packed decimal. Not 68k-visible."}
   - {num: 0x25, name: rsto, wmask: 0x00000001, desc: "Bit 0 drives the processor's reset output (68040 RSTO, asserted while 1). The RESET instruction's millicode holds it for at least 512 cycles; nothing in the processor is reset by it."}
   - {num: 0x40, name: mstatus,      desc: "Micro-engine status: pending interrupt level, trace pending, locked-sequence active."}

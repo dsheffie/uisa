@@ -2,42 +2,21 @@
 // FDBcc / FTRAPcc (F240-F27F), FBcc (F280-F2FF), FSAVE (F300-F33F) and
 // FRESTORE (F340-F37F).
 //
-// Compiled by ucc (compiler/). The semantics are q800sim's (fpu.cc: Berkeley
-// SoftFloat-3 binary64 with the 68881's rules), not a 68881's: the FP
-// registers hold IEEE doubles (f0-f7), every operation runs in double
-// precision on the FP ops under the FPCR's rounding mode, and single
-// precision (the FPCR's, or an FS* form) rounds the double result to single
-// (double rounding). Extended values are converted at the memory boundary
-// (fpd_num.h ext_to_d / d_to_ext). The 68881's rules (MC68881UM 4.5.4, 6.1):
-//   - NaN operands are handled here, before any FP op runs: the result is
-//     the NaN operand, quieted, sign and payload kept (the destination's
-//     when both are NaNs); a signalling one sets SNAN (not OPERR); no
-//     rounding precision is applied to it, no other flag is set;
-//   - an invalid operation gives the default NaN, all ones (the FP ops'
-//     default NaN), with OPERR;
-//   - UNFL for every tiny result, exact or not (the FP ops' UF), AUNFL only
-//     with INEX2;
-//   - FINT / FINTRZ set INEX2; FSCALE chops its source (no flag), an
-//     infinite source is OPERR; FGETEXP / FGETMAN of an infinity is OPERR;
-//   - FSGLMUL / FSGLDIV truncate the operands to single and round the
-//     result to single, the exponent range a double's (fpd_num.h);
-//   - FCMP and FTST set no flag but SNAN, and FCMP never sets I;
-//   - FMOVE to an integer of a NaN writes the top bits of its significand
-//     (OPERR, or SNAN for a signalling one); FMOVE.S / .D / .X out of a
-//     signalling NaN quiets it (SNAN).
-//   - FTRAPcc, FScc etc. as q800sim; enabled exception traps are not taken.
-// A register holds a NaN as it is (no canonical NaN).
+// Compiled by ucc (compiler/). The registers hold 80 bits and the FP ops do
+// the arithmetic, with the 68040's rounding, NaN rules, condition codes and
+// exception bits (model/fx80.hh, model/uisa_machine.cc fpop): this file moves
+// the operands. Denormalized and unnormalized operands are computed (a 68040
+// gives them to its software). Enabled exception traps are not taken.
 //
-// Every load of an extended value is rounded to a double, as q800sim's: FMOVE.X
-// (and an X operand) to nearest (to_d before begin_op), FMOVEM.X with the
-// FPCR's rounding mode (q800sim sets it around to_d there), neither touching
-// the FPSR. Extended precision is double everywhere (user decision).
+// An access fault must leave the 68k state as it was, so every access comes
+// before the first op that writes FP0-FP7 or the FPSR.
 //
 // The transcendentals, FMOD / FREM and packed decimal trap to the system's
 // software, as on a 68040 (vectors 11 and 55), which finds the operands in
 // FSAVE's frame and resumes a packed decimal operation with FRESTORE.
-
-#include "fpd_num.h"
+//
+// f8: the source operand; f9: the destination operand; f10: the result;
+// f12-f15: what FSAVE reports (their significands: eight longwords).
 
 // CSR_FPUSED beside its bit 0, the FPU used: what the next FSAVE reports
 const u32 FPP_UNIMP = 2;     // an unimplemented operation: a 52-byte frame
@@ -45,103 +24,74 @@ const u32 FPP_BUSY = 4;      // an unsupported data type: a 100-byte frame
 const u32 FPP_PACKED = 8;    // the source operand is packed decimal
 
 const u32 FPSR_BSUN = 0x8000;
-const u32 FPSR_SNAN = 0x4000;
-const u32 FPSR_OPERR = 0x2000;
-const u32 FPSR_OVFL = 0x1000;
-const u32 FPSR_UNFL = 0x0800;
-const u32 FPSR_DZ = 0x0400;
-const u32 FPSR_INEX2 = 0x0200;
-const u32 FPSR_INEX1 = 0x0100;
 
 // ---------------------------------------------------------------------------
-// FP registers
+// FP registers (the register number at run time: one case per register)
 
-// FPn as bits (the register number at run time: one case per register)
-inline u64 fr_get(u32 n) {
-  u32 hi;
-  u32 lo;
+inline void fr_get8(u32 n) {
   switch (n & 7) {
-    case 0: hi = __fgethi(0); lo = __fgetlo(0); break;
-    case 1: hi = __fgethi(1); lo = __fgetlo(1); break;
-    case 2: hi = __fgethi(2); lo = __fgetlo(2); break;
-    case 3: hi = __fgethi(3); lo = __fgetlo(3); break;
-    case 4: hi = __fgethi(4); lo = __fgetlo(4); break;
-    case 5: hi = __fgethi(5); lo = __fgetlo(5); break;
-    case 6: hi = __fgethi(6); lo = __fgetlo(6); break;
-    default: hi = __fgethi(7); lo = __fgetlo(7); break;
-  }
-  return ((u64)hi << 32) | lo;
-}
-inline void fr_put(u32 n, u64 v) {
-  u32 hi = (u32)(v >> 32);
-  u32 lo = (u32)v;
-  switch (n & 7) {
-    case 0: __fsethi(0, hi); __fsetlo(0, lo); break;
-    case 1: __fsethi(1, hi); __fsetlo(1, lo); break;
-    case 2: __fsethi(2, hi); __fsetlo(2, lo); break;
-    case 3: __fsethi(3, hi); __fsetlo(3, lo); break;
-    case 4: __fsethi(4, hi); __fsetlo(4, lo); break;
-    case 5: __fsethi(5, hi); __fsetlo(5, lo); break;
-    case 6: __fsethi(6, hi); __fsetlo(6, lo); break;
-    default: __fsethi(7, hi); __fsetlo(7, lo); break;
+    case 0: __fmov_x(8, 0); break;
+    case 1: __fmov_x(8, 1); break;
+    case 2: __fmov_x(8, 2); break;
+    case 3: __fmov_x(8, 3); break;
+    case 4: __fmov_x(8, 4); break;
+    case 5: __fmov_x(8, 5); break;
+    case 6: __fmov_x(8, 6); break;
+    default: __fmov_x(8, 7); break;
   }
 }
-// FMOVEM.X's staging temporaries f8-f15 (temp n is f8 + n)
-inline void ft_put(u32 n, u64 v) {
-  u32 hi = (u32)(v >> 32);
-  u32 lo = (u32)v;
+inline void fr_get9(u32 n) {
   switch (n & 7) {
-    case 0: __fsethi(8, hi); __fsetlo(8, lo); break;
-    case 1: __fsethi(9, hi); __fsetlo(9, lo); break;
-    case 2: __fsethi(10, hi); __fsetlo(10, lo); break;
-    case 3: __fsethi(11, hi); __fsetlo(11, lo); break;
-    case 4: __fsethi(12, hi); __fsetlo(12, lo); break;
-    case 5: __fsethi(13, hi); __fsetlo(13, lo); break;
-    case 6: __fsethi(14, hi); __fsetlo(14, lo); break;
-    default: __fsethi(15, hi); __fsetlo(15, lo); break;
+    case 0: __fmov_x(9, 0); break;
+    case 1: __fmov_x(9, 1); break;
+    case 2: __fmov_x(9, 2); break;
+    case 3: __fmov_x(9, 3); break;
+    case 4: __fmov_x(9, 4); break;
+    case 5: __fmov_x(9, 5); break;
+    case 6: __fmov_x(9, 6); break;
+    default: __fmov_x(9, 7); break;
   }
 }
-// FPn = temp n
+inline void fr_put10(u32 n) {
+  switch (n & 7) {
+    case 0: __fmov_x(0, 10); break;
+    case 1: __fmov_x(1, 10); break;
+    case 2: __fmov_x(2, 10); break;
+    case 3: __fmov_x(3, 10); break;
+    case 4: __fmov_x(4, 10); break;
+    case 5: __fmov_x(5, 10); break;
+    case 6: __fmov_x(6, 10); break;
+    default: __fmov_x(7, 10); break;
+  }
+}
+// FMOVEM's loads: into f8-f15 first, then into FP0-FP7
+inline void ft_put(u32 n, u32 w0, u32 w1, u32 w2) {
+  switch (n & 7) {
+    case 0: __fsethi(8, w0, w1); __fsetlo(8, w2); break;
+    case 1: __fsethi(9, w0, w1); __fsetlo(9, w2); break;
+    case 2: __fsethi(10, w0, w1); __fsetlo(10, w2); break;
+    case 3: __fsethi(11, w0, w1); __fsetlo(11, w2); break;
+    case 4: __fsethi(12, w0, w1); __fsetlo(12, w2); break;
+    case 5: __fsethi(13, w0, w1); __fsetlo(13, w2); break;
+    case 6: __fsethi(14, w0, w1); __fsetlo(14, w2); break;
+    default: __fsethi(15, w0, w1); __fsetlo(15, w2); break;
+  }
+}
 inline void ft_commit(u32 n) {
   switch (n & 7) {
-    case 0: __fmov_d(0, 8); break;
-    case 1: __fmov_d(1, 9); break;
-    case 2: __fmov_d(2, 10); break;
-    case 3: __fmov_d(3, 11); break;
-    case 4: __fmov_d(4, 12); break;
-    case 5: __fmov_d(5, 13); break;
-    case 6: __fmov_d(6, 14); break;
-    default: __fmov_d(7, 15); break;
+    case 0: __fmov_x(0, 8); break;
+    case 1: __fmov_x(1, 9); break;
+    case 2: __fmov_x(2, 10); break;
+    case 3: __fmov_x(3, 11); break;
+    case 4: __fmov_x(4, 12); break;
+    case 5: __fmov_x(5, 13); break;
+    case 6: __fmov_x(6, 14); break;
+    default: __fmov_x(7, 15); break;
   }
 }
-
-inline void f8_put(u64 v) { __fsethi(8, (u32)(v >> 32)); __fsetlo(8, (u32)v); }
-inline void f9_put(u64 v) { __fsethi(9, (u32)(v >> 32)); __fsetlo(9, (u32)v); }
-inline u64 f10_get() { return ((u64)__fgethi(10) << 32) | __fgetlo(10); }
-inline u64 f11_get() { return ((u64)__fgethi(11) << 32) | __fgetlo(11); }
 
 // ---------------------------------------------------------------------------
 // FPSR
-
-// the exception byte from the FP ops' IEEE flags (q800sim end_op)
-inline u32 exc_of(u32 fl) {
-  u32 x = 0;
-  if (fl & FL_NV) x = x | FPSR_OPERR;
-  if (fl & FL_OF) x = x | FPSR_OVFL;
-  if (fl & FL_UF) x = x | FPSR_UNFL;
-  if (fl & FL_DZ) x = x | FPSR_DZ;
-  if (fl & FL_NX) x = x | FPSR_INEX2;
-  return x;
-}
-// the accrued byte from the exception byte (q800sim end_op)
-inline u32 accrue(u32 fpsr) {
-  if (fpsr & (FPSR_BSUN | FPSR_SNAN | FPSR_OPERR)) fpsr = fpsr | 0x80;
-  if (fpsr & FPSR_OVFL) fpsr = fpsr | 0x40;
-  if ((fpsr & FPSR_UNFL) && (fpsr & FPSR_INEX2)) fpsr = fpsr | 0x20;
-  if (fpsr & FPSR_DZ) fpsr = fpsr | 0x10;
-  if (fpsr & (FPSR_INEX1 | FPSR_INEX2 | FPSR_OVFL)) fpsr = fpsr | 0x08;
-  return fpsr;
-}
 
 // FSAVE: a null frame until the FPU is used (q800sim fpu_null), then an idle one
 inline void mark_used() {
@@ -284,59 +234,6 @@ inline u32 ld32(ea_t e, u32 k) {
   return __ld_32_gd(e.a + k);
 }
 
-// one copy, called: the extended loads (FMOVE.X, FMOVEM.X, a resumed frame)
-u64 ext_load(u32 se, u64 m, u32 mode) { return ext_to_d_rm(se, m, mode); }
-// and the extended image of a double: its first longword and its significand
-u32 ext_w0(u64 d) {
-  u32 se;
-  u64 m;
-  d_to_ext(d, se, m);
-  return se << 16;
-}
-u64 ext_m(u64 d) {
-  u32 se;
-  u64 m;
-  d_to_ext(d, se, m);
-  return m;
-}
-
-// ---------------------------------------------------------------------------
-// FMOVECR's constants (q800sim rom_constant): the nearest doubles
-inline u64 rom_constant(u32 off) {
-  switch (off) {
-    case 0x00: return 0x400921fb54442d18ull;   // pi
-    case 0x0b: return 0x3fd34413509f79ffull;   // log10(2)
-    case 0x0c: return 0x4005bf0a8b145769ull;   // e
-    case 0x0d: return 0x3ff71547652b82feull;   // log2(e)
-    case 0x0e: return 0x3fdbcb7b1526e50eull;   // log10(e)
-    case 0x30: return 0x3fe62e42fefa39efull;   // ln(2)
-    case 0x31: return 0x40026bb1bbb55516ull;   // ln(10)
-    case 0x32: return 0x3ff0000000000000ull;   // 1e0
-    case 0x33: return 0x4024000000000000ull;
-    case 0x34: return 0x4059000000000000ull;
-    case 0x35: return 0x40c3880000000000ull;
-    case 0x36: return 0x4197d78400000000ull;
-    case 0x37: return 0x4341c37937e08000ull;   // 1e16
-    case 0x38: return 0x4693b8b5b5056e17ull;
-    case 0x39: return 0x4d384f03e93ff9f5ull;
-    case 0x3a: return 0x5a827748f9301d32ull;
-    case 0x3b: return 0x75154fdd7f73bf3cull;   // 1e256
-    case 0x3c: case 0x3d: case 0x3e: case 0x3f: return D_INF;   // 1e512.. overflow a double
-  }
-  return 0;
-}
-
-// q800sim round_prec: single precision (1) rounds r to single and back (the
-// conversion's flags count); a NaN is left as it is. r is in f10; the result
-// is returned.
-inline u64 round_prec(u32 prec) {
-  if (prec == 1 && !d_isnan(f10_get())) {
-    __fcvt_s_d(11, 10);
-    __fcvt_d_s(10, 11);
-  }
-  return f10_get();
-}
-
 // ---------------------------------------------------------------------------
 // FMOVE / FMOVEM of the control registers (opclass 100 / 101)
 
@@ -428,8 +325,8 @@ inline void fmovem_ctl(u32 op, u32 cmd, u32 e01, u32 e23, u32 pc) {
 }
 
 // ---------------------------------------------------------------------------
-// FMOVEM of the data registers (opclass 110 / 111): raw 80-bit images in
-// memory, doubles in the registers
+// FMOVEM of the data registers (opclass 110 / 111): the bits as they
+// are, the FPSR untouched
 
 inline void fmovem_data(u32 op, u32 cmd, u32 e01, u32 e23, u32 pc) {
   u32 mode = (op >> 3) & 7;
@@ -461,25 +358,22 @@ inline void fmovem_data(u32 op, u32 cmd, u32 e01, u32 e23, u32 pc) {
     u32 b = a;
     for (u32 r = 0; r < 8; r++) {
       if (!(list & (0x80u >> r))) continue;
-      u64 d = fr_get(r);
-      u64 m = ext_m(d);
-      __st_32_gd(b, ext_w0(d));
-      __st_32_gd(b + 4, (u32)(m >> 32));
-      __st_32_gd(b + 8, (u32)m);
+      fr_get8(r);
+      __st_32_gd(b, __fgetex(8));
+      __st_32_gd(b + 4, __fgethi(8));
+      __st_32_gd(b + 8, __fgetlo(8));
       b = b + 12;
     }
     mark_used();
   } else {
-    // load and convert every register into a temporary first: an access
-    // fault leaves no register written.  q800sim rounds each image to a
-    // double with the FPCR's rounding mode (to_d under it), no FPSR change
+    // load every register into a temporary first: an access fault leaves no
+    // register written
     u32 b = a;
-    u32 rmode = (__csrr(CSR_FPCR) >> 4) & 3;
     for (u32 r = 0; r < 8; r++) {
       if (!(list & (0x80u >> r))) continue;
-      u32 se = __ld_32_gd(b) >> 16;
-      u64 m = ((u64)__ld_32_gd(b + 4) << 32) | __ld_32_gd(b + 8);
-      ft_put(r, ext_load(se, m, rmode));   // (a NaN keeps its payload, signalling or not)
+      u32 w0 = __ld_32_gd(b);
+      u32 w1 = __ld_32_gd(b + 4);
+      ft_put(r, w0, w1, __ld_32_gd(b + 8));
       b = b + 12;
     }
     mark_used();
@@ -503,40 +397,35 @@ const u32 FMT_W = 4;
 const u32 FMT_D = 5;
 const u32 FMT_B = 6;
 
+inline u32 fmt_size(u32 fmt) {
+  switch (fmt) {
+    case FMT_L: case FMT_S: return 4;
+    case FMT_W: return 2;
+    case FMT_B: return 1;
+    case FMT_D: return 8;
+    default: return 12;
+  }
+  return 12;
+}
+
 inline void fmove_out(u32 op, u32 cmd, u32 e01, u32 e23, u32 pc) {
   u32 mode = (op >> 3) & 7;
   u32 reg = op & 7;
   u32 fmt = (cmd >> 10) & 7;
   if (mode == 1 || (mode == 7 && reg >= 2)) __gfault(11);
   if (mode == 0 && (fmt == FMT_X || fmt == FMT_D)) __gfault(11);
-  u64 v = fr_get((cmd >> 7) & 7);
-  u32 rmode = (__csrr(CSR_FPCR) >> 4) & 3;
-  u32 size;
+  u32 size = fmt_size(fmt);
+  fr_get8((cmd >> 7) & 7);
+  // the value (its exceptions in fflags, posted once it is stored)
   switch (fmt) {
-    case FMT_L: case FMT_S: size = 4; break;
-    case FMT_W: size = 2; break;
-    case FMT_B: size = 1; break;
-    case FMT_D: size = 8; break;
-    default: size = 12; break;
+    case FMT_L: __fcvt_l_x(10, 8); break;
+    case FMT_W: __fcvt_w_x(10, 8); break;
+    case FMT_B: __fcvt_b_x(10, 8); break;
+    case FMT_S: __fcvt_s_x(10, 8); break;
+    case FMT_D: __fcvt_d_x(10, 8); break;
+    default: __fcvt_x_x(10, 8); break;
   }
-  // the value (begin_op .. end_op): the exception byte is this instruction's
-  u32 exc = 0;
-  u32 w32 = 0;
-  if (fmt == FMT_L) w32 = (u32)d_to_int(v, rmode, (s32)0x80000000u, 0x7fffffff, 32, exc);
-  else if (fmt == FMT_W) w32 = (u32)d_to_int(v, rmode, -32768, 32767, 16, exc) & 0xffff;
-  else if (fmt == FMT_B) w32 = (u32)d_to_int(v, rmode, -128, 127, 8, exc) & 0xff;
-  else if (d_isnan(v)) {
-    // S / D / X: truncated (S: sign and upper payload), quieted
-    if (d_issnan(v)) exc = FPSR_SNAN;
-    v = v | D_QBIT;
-    w32 = ((u32)(v >> 32) & 0x80000000u) | 0x7f800000u | (u32)((v & D_FRAC) >> 29);
-  } else if (fmt == FMT_S) {
-    __csrw(CSR_FFLAGS, 0);
-    f8_put(v);
-    __fcvt_s_d(10, 8);
-    w32 = __fgetlo(10);
-    exc = exc_of(__csrr(CSR_FFLAGS));
-  }
+  u32 w = __fgethi(10);
   ea_t e;
   e.a = 0;
   e.len = 4;
@@ -545,32 +434,29 @@ inline void fmove_out(u32 op, u32 cmd, u32 e01, u32 e23, u32 pc) {
   e.imm = 0;
   if (mode != 0) {
     e = ea_calc(mode, reg, size, 4, e01, e23, pc);
-    if (fmt == FMT_D) {
-      __st_32_gd(e.a, (u32)(v >> 32));
-      __st_32_gd(e.a + 4, (u32)v);
-    } else if (fmt == FMT_X) {
-      u64 m = ext_m(v);
-      __st_32_gd(e.a, ext_w0(v));
-      __st_32_gd(e.a + 4, (u32)(m >> 32));
-      __st_32_gd(e.a + 8, (u32)m);
+    if (size >= 8) {
+      u32 a = e.a;
+      if (size == 12) {
+        __st_32_gd(a, __fgetex(10));
+        a = a + 4;
+      }
+      __st_32_gd(a, w);
+      __st_32_gd(a + 4, __fgetlo(10));
     } else if (size == 4) {
-      __st_32_gd(e.a, w32);
+      __st_32_gd(e.a, w);
     } else if (size == 2) {
-      __st_16_gd(e.a, w32);
+      __st_16_gd(e.a, w);
     } else {
-      __st_8_gd(e.a, w32);
+      __st_8_gd(e.a, w);
     }
   }
   // commit
-  u32 fpsr = (__csrr(CSR_FPSR) & ~0xff00u) | exc;
-  __csrw(CSR_FPSR, accrue(fpsr));
-  __csrw(CSR_FPIAR, pc);
-  mark_used();
+  __fexc();
   if (mode == 0) {
     u32 d = __rdg(reg);
-    if (size == 4) d = w32;
-    else if (size == 2) d = (d & 0xffff0000u) | w32;
-    else d = (d & 0xffffff00u) | w32;
+    if (size == 4) d = w;
+    else if (size == 2) d = (d & 0xffff0000u) | (w & 0xffff);
+    else d = (d & 0xffffff00u) | (w & 0xff);
     __wrg(reg, d);
   }
   if (e.wb) __wrg(A0 + reg, e.newA);
@@ -595,55 +481,6 @@ inline u32 unimplemented(u32 o) {
   u32 m = 0x3277f744u;
   if (o & 0x20) m = 0x00ff0022u;
   return (m >> (o & 31)) & 1;
-}
-
-// FSIN, FCOS, FTAN and FSINCOS of |x| >= 32 (q800sim trig_reduce, which has
-// the reasons): the operand's extended image modulo 2 pi into [-pi, pi], with
-// the 66-bit pi of Motorola's package. In units of 2^-63 the operand is m 2^e
-// and 2 pi is $3243F6A8885A308D3 = 3 2^64 + PL
-const u64 TWO_PI_L = 0x243f6a8885a308d3ull;
-struct ext96 {
-  u32 w0;
-  u64 m;
-};
-inline ext96 trig_reduce(u32 w0, u64 m) {
-  ext96 x;
-  x.w0 = w0;
-  x.m = m;
-  s32 e = (s32)((w0 >> 16) & 0x7fff) - 16383;
-  if (e < 5 || e == 16384) return x;
-  if (e > 127) e = 127;
-  u32 hi = 0;
-  u64 lo = m;
-  do {
-    hi = (hi << 1) | ((u32)(lo >> 32) >> 31);
-    lo = lo << 1;
-    u32 b = lo < TWO_PI_L;
-    if (hi >= 3 + b) {
-      hi = hi - 3 - b;
-      lo = lo - TWO_PI_L;
-    }
-    e = e - 1;
-  } while (e != 0);
-  u32 sign = w0 & 0x80000000u;
-  u64 nlo = TWO_PI_L - lo;
-  u32 nhi = 3 - hi - (TWO_PI_L < lo);
-  if (hi > nhi || (hi == nhi && lo > nlo)) {
-    hi = nhi;
-    lo = nlo;
-    sign = sign ^ 0x80000000u;
-  }
-  u32 k = 16384;
-  if (hi) {
-    lo = (lo >> 1) | 0x8000000000000000ull;
-  } else {
-    u32 lz = clz64(lo);
-    lo = lo << lz;
-    k = 16383 - lz;
-  }
-  x.w0 = sign | (k << 16);
-  x.m = lo;
-  return x;
 }
 
 entry void fpd_gen(void) {
@@ -688,7 +525,16 @@ entry void fpd_gen(void) {
         __csrw(CSR_FPCR, 0);
         __csrw(CSR_FPSR, 0);
         __csrw(CSR_FPIAR, 0);
-        for (u32 r = 0; r < 8; r++) fr_put(r, D_DNAN);
+        __fsethi(10, 0x7fff0000, 0xffffffff);
+        __fsetlo(10, 0xffffffff);
+        __fmov_x(0, 10);
+        __fmov_x(1, 10);
+        __fmov_x(2, 10);
+        __fmov_x(3, 10);
+        __fmov_x(4, 10);
+        __fmov_x(5, 10);
+        __fmov_x(6, 10);
+        __fmov_x(7, 10);
       } else if (n == 4) {
         __csrw(CSR_FPUSED, 1);
       } else {
@@ -708,12 +554,12 @@ entry void fpd_gen(void) {
           used = used | FPP_PACKED;
           w0 = d2;
         }
-        __fsethi(12, w0);
+        __fsethi(12, 0, w0);
         __fsetlo(12, w1);
-        __fsethi(13, w2);
+        __fsethi(13, 0, w2);
         __fsetlo(13, c);
-        __fsethi(14, d0);
-        __fsethi(15, d1);
+        __fsethi(14, 0, d0);
+        __fsethi(15, 0, d1);
         __fsetlo(15, d2);
         __csrw(CSR_FPUSED, used);
       }
@@ -733,18 +579,10 @@ entry void fpd_gen(void) {
   u32 dn = (cmd >> 7) & 7;
 
   if (cls == 2 && fmt == 7) {
-    // FMOVECR: the constant, rounded to the FPCR's precision
-    u64 c = rom_constant(cmd & 0x7f);
-    __csrw(CSR_FFLAGS, 0);
-    f8_put(c);
-    __fmov_d(10, 8);
-    u64 r = round_prec((__csrr(CSR_FPCR) >> 6) & 3);
-    u32 fl = __csrr(CSR_FFLAGS);
-    u32 fpsr = (__csrr(CSR_FPSR) & 0xf0ff00ffu) | d_fpcc(r) | exc_of(fl);
-    __csrw(CSR_FPSR, accrue(fpsr));
-    __csrw(CSR_FPIAR, pc);
-    mark_used();
-    fr_put(dn, r);
+    __fsethi(10, 0, 0);
+    __fsetlo(10, cmd);
+    __fmovecr(10, 10);
+    fr_put10(dn);
     __wrg(GPC, pc + 4);
     __gexit();
   }
@@ -752,14 +590,16 @@ entry void fpd_gen(void) {
   u32 o = cmd & 0x7f;
   if (o & 0x40) {
     if (o == 0x41 || o == 0x45) o = 0x04;   // FSSQRT / FDSQRT
-    else o = o & 0x3b;
+    else {
+      o = o & 0x3b;
+      if (o == 3 || o >= 0x38) o = 5;       // (undefined: FINTRZ, FCMP and FTST have no such form)
+    }
   }
   u32 out = cls == 3;          // FMOVE.P FPn,<ea>
   u32 packed = out || (cls == 2 && fmt == FMT_P);
   if (!out && !implemented(o) && ((cmd & 0x40) || !unimplemented(o))) __gfault(11);
 
-  // the source operand (q800sim load_src: no flags)
-  u64 src = 0;
+  // the source operand, to f8 (a packed one to f12 and f13)
   ea_t e;
   e.a = 0;
   e.len = 4;
@@ -767,59 +607,56 @@ entry void fpd_gen(void) {
   e.wb = 0;
   e.imm = 0;
   if (cls == 0) {
-    src = fr_get(fmt);
-  } else if (mode == 0 && !rframe) {
-    u32 d = __rdg(reg);
-    if (fmt == FMT_L) src = i32_to_d((s32)d);
-    else if (fmt == FMT_S) src = s_to_d(d);
-    else if (fmt == FMT_W) src = i32_to_d((s16)d);
-    else if (fmt == FMT_B) src = i32_to_d((s8)d);
-    else __gfault(11);
+    fr_get8(fmt);
   } else {
-    if (mode == 1 || (out && mode == 7 && reg >= 2)) __gfault(11);
-    u32 size;
-    switch (fmt) {
-      case FMT_L: case FMT_S: size = 4; break;
-      case FMT_W: size = 2; break;
-      case FMT_B: size = 1; break;
-      case FMT_D: size = 8; break;
-      default: size = 12; break;
-    }
-    if (rframe) {
-      e.a = rframe + 88;
-      e.len = rnpc - pc;
-      e.newA = rframe + 100;
-      if (mode == 3) e.wb = 1;
+    u32 w0;                    // the operand's first longword (or its integer)
+    u32 w1 = 0;
+    if (mode == 0 && !rframe) {
+      w0 = __rdg(reg);
+      if (fmt == FMT_W) w0 = (s16)w0;
+      if (fmt == FMT_B) w0 = (s8)w0;
+      if (out || fmt == FMT_X || fmt == FMT_P || fmt == FMT_D) __gfault(11);
     } else {
-      e = ea_calc(mode, reg, size, 4, e01, e23, pc);
-    }
-    if (packed) {
-      if (!out) {
-        __fsethi(12, ld32(e, 0));                          // (temporaries: no commit)
-        __fsetlo(12, ld32(e, 4));
-        __fsethi(13, ld32(e, 8));
+      if (mode == 1 || (out && mode == 7 && reg >= 2)) __gfault(11);
+      if (rframe) {
+        e.a = rframe + 88;
+        e.len = rnpc - pc;
+        e.newA = rframe + 100;
+        if (mode == 3) e.wb = 1;
+      } else {
+        e = ea_calc(mode, reg, fmt_size(fmt), 4, e01, e23, pc);
       }
-    } else if (fmt == FMT_L) src = i32_to_d((s32)ld32(e, 0));
-    else if (fmt == FMT_S) src = s_to_d(ld32(e, 0));
-    else if (fmt == FMT_X) {
-      u32 se = ld32(e, 0) >> 16;
-      u64 m = ((u64)ld32(e, 4) << 32) | ld32(e, 8);
-      src = ext_load(se, m, 0);
-    } else if (fmt == FMT_D) {
-      src = ((u64)ld32(e, 0) << 32) | ld32(e, 4);
-    } else if (fmt == FMT_W) {
-      u32 w;
-      if (e.imm) w = __ld_16u_gp(e.a);
-      else w = __ld_16u_gd(e.a);
-      src = i32_to_d((s16)w);
-    } else {
-      u32 b;
-      if (e.imm) b = __ld_16u_gp(e.a - 1) & 0xff;   // (the word, as fetched)
-      else b = __ld_8u_gd(e.a);
-      src = i32_to_d((s8)b);
+      if (out) {
+        w0 = 0;
+      } else if (fmt == FMT_W) {
+        if (e.imm) w0 = __ld_16u_gp(e.a);
+        else w0 = __ld_16u_gd(e.a);
+        w0 = (s16)w0;
+      } else if (fmt == FMT_B) {
+        if (e.imm) w0 = __ld_16u_gp(e.a - 1);   // (the word, as fetched)
+        else w0 = __ld_8u_gd(e.a);
+        w0 = (s8)w0;
+      } else {
+        w0 = ld32(e, 0);
+        if (fmt == FMT_X || fmt == FMT_D || fmt == FMT_P) w1 = ld32(e, 4);
+        if (fmt == FMT_X || fmt == FMT_P) {
+          u32 w2 = ld32(e, 8);
+          if (fmt == FMT_X) {
+            __fsethi(8, w0, w1);
+            __fsetlo(8, w2);
+          } else {
+            __fsethi(12, 0, w0);
+            __fsetlo(12, w1);
+            __fsethi(13, 0, w2);
+          }
+        }
+      }
     }
+    if (fmt == FMT_S) __fcvt_x_s(8, w0);
+    else if (fmt == FMT_D) __fcvt_x_d(8, w0, w1);
+    else if (fmt != FMT_X && fmt != FMT_P) __fcvt_x_l(8, w0);
   }
-  u64 dst = fr_get(dn);
+  fr_get9(dn);
 
   u32 unimp = !out && !implemented(o);
   if (unimp || packed) {
@@ -828,17 +665,11 @@ entry void fpd_gen(void) {
     // instruction, the operands kept for FSAVE in f12-f15. A 68040 holds a
     // packed source's trap until the next FP instruction; here it is taken at
     // once, with the same stacked PC when that instruction comes next
+    if (out) __fmov_x(8, 9);
     if (out || !packed) {
-      ext96 x;
-      if (out) src = dst;
-      x.w0 = ext_w0(src);
-      x.m = ext_m(src);
-      if (o == 0x0e || o == 0x0f || o == 0x1d || o >= 0x30) {
-        if (unimp) x = trig_reduce(x.w0, x.m);
-      }
-      __fsethi(12, x.w0);
-      __fsetlo(12, (u32)(x.m >> 32));
-      __fsethi(13, (u32)x.m);
+      __fsethi(12, 0, __fgetex(8));
+      __fsetlo(12, __fgethi(8));
+      __fsethi(13, 0, __fgetlo(8));
     }
     u32 used = 1 | FPP_UNIMP;
     if (!unimp) {
@@ -846,13 +677,11 @@ entry void fpd_gen(void) {
       if (!out && o == 4) cmd = cmd | 1;                   // FSQRT: Motorola's package looks at bit 0
     }
     if (packed && !out) used = used | FPP_PACKED;
-    u64 dm = ext_m(dst);
     __fsetlo(13, cmd);
-    __fsethi(14, ext_w0(dst));
     if (cls == 0 || mode == 0 || e.imm) e.a = 0;
+    __fsethi(14, 0, __fgetex(9));
     __fsetlo(14, e.a);
-    __fsethi(15, (u32)(dm >> 32));
-    __fsetlo(15, (u32)dm);
+    __fmov_x(15, 9);
     __csrw(CSR_FPUSED, used);
     __csrw(CSR_FPIAR, pc);
     if (e.wb) __wrg(A0 + reg, e.newA);
@@ -861,128 +690,53 @@ entry void fpd_gen(void) {
     if (out) __gfault(183);
     __gfault(55);
   }
-  u32 fpcr = __csrr(CSR_FPCR);
-  u32 rmode = (fpcr >> 4) & 3;
-  u32 prec = (fpcr >> 6) & 3;
-  if (cmd & 0x40) {                                        // an FS* / FD* form
-    prec = 1;
-    if (cmd & 4) prec = 2;
-  }
 
-  // the operation (begin_op .. end_op)
-  __csrw(CSR_FFLAGS, 0);
-  u32 swfl = 0;                // the flags of the operations done in software
-  u32 xexc = 0;                // exception bits set directly (SNAN, OPERR)
-  u32 store = 1;
-  u32 hwfl = 1;                // the FP ops' flags count (not FCMP's)
-  if (o == 0x38 || o == 0x3a) store = 0;
-  u32 dy = (o >= 0x20 && o <= 0x28) || o == 0x38;
-  u64 r = 0;
-  if ((dy && (d_isnan(dst) || d_isnan(src))) || (!dy && d_isnan(src))) {
-    // NaN operands (MC68881UM 4.5.4): no rounding precision, no other flag
-    if (dy && d_isnan(dst)) r = dst;
-    else r = src;
-    if (d_issnan(src) || (dy && d_issnan(dst))) xexc = FPSR_SNAN;
-    r = r | D_QBIT;
-    u32 fpsr = (__csrr(CSR_FPSR) & 0xf0ff00ffu) | d_fpcc(r) | xexc;
-    if (o == 0x38) fpsr = fpsr & ~0x02000000u;
-    __csrw(CSR_FPSR, accrue(fpsr));
-    if (!(op & 0x100)) __csrw(CSR_FPIAR, pc);
-    mark_used();
-    if (store) fr_put(dn, r);
-    if (e.wb) __wrg(A0 + reg, e.newA);
-    __wrg(GPC, pc + e.len);
-    __gexit();
+  // the operation: the FPSR, FPIAR and fpused are the op's. The FS* / FD* forms (bit 6 of cmd;
+  // bit 2: double) round to their precision, the others to the FPCR's
+  u32 k = o;
+  u32 iar = 0;
+  if (rframe) iar = __csrr(CSR_FPIAR);                    // FRESTORE leaves it
+  if (cmd & 0x40) {
+    k = o | 0x80;
+    if (cmd & 4) k = o | 0xc0;
   }
-  f8_put(src);
-  f9_put(dst);
-  u64 sw = 0;                  // a result computed in software
-  u32 is_sw = 1;
-  switch (o) {
-    case 0x00: is_sw = 0; __fmov_d(10, 8); break;            // FMOVE
-    case 0x01: sw = d_rint(src, rmode, swfl); break;          // FINT
-    case 0x03: sw = d_rint(src, 1, swfl); break;              // FINTRZ
-    case 0x04: is_sw = 0; __fsqrt_d(10, 8); break;           // FSQRT
-    case 0x18: is_sw = 0; __fabs_d(10, 8); break;            // FABS
-    case 0x1a: is_sw = 0; __fneg_d(10, 8); break;            // FNEG
-    case 0x1e:                                                // FGETEXP
-      if (d_isinf(src)) xexc = FPSR_OPERR;
-      sw = d_getexp(src);
-      break;
-    case 0x1f:                                                // FGETMAN
-      if (d_isinf(src)) xexc = FPSR_OPERR;
-      sw = d_getman(src);
-      break;
-    case 0x20: is_sw = 0; __fdiv_d(10, 9, 8); break;         // FDIV: dst / src
-    case 0x22: is_sw = 0; __fadd_d(10, 9, 8); break;         // FADD
-    case 0x23: is_sw = 0; __fmul_d(10, 9, 8); break;         // FMUL
-    case 0x24: case 0x27: {                                   // FSGLDIV, FSGLMUL
-      u64 sg = (dst ^ src) & D_SIGN;
-      u32 zd = d_iszero(dst);
-      u32 zs = d_iszero(src);
-      u32 id = d_isinf(dst);
-      u32 is = d_isinf(src);
-      u32 inv = 0;
-      if (o == 0x24) inv = (zd && zs) || (id && is);
-      else inv = (zd && is) || (id && zs);
-      if (inv) {
-        xexc = FPSR_OPERR;
-        sw = D_DNAN;
-      } else if (o == 0x24 && zs) {
-        swfl = swfl | FL_DZ;
-        sw = sg | D_INF;
-      } else if (id || (o == 0x27 && is)) {
-        sw = sg | D_INF;
-      } else if (zd || zs || is) {
-        sw = sg;
-      } else if (o == 0x24) {
-        sw = d_sgldiv(dst, src, rmode, swfl);
-      } else {
-        sw = d_sglmul(dst, src, rmode, swfl);
-      }
-      break;
-    }
-    case 0x26:                                                // FSCALE
-      if (d_isinf(src)) {
-        xexc = FPSR_OPERR;
-        sw = D_DNAN;
-      } else {
-        sw = d_scalbn(dst, d_chop14(src), rmode, swfl);
-      }
-      break;
-    case 0x28: is_sw = 0; __fsub_d(10, 9, 8); break;         // FSUB: dst - src
-    case 0x38: {                                              // FCMP: dst - src (its sign and zero only)
-      hwfl = 0;
-      if (d_isinf(dst) && d_isinf(src) && ((dst ^ src) & D_SIGN) == 0) {
-        sw = dst & D_SIGN;
-      } else {
-        is_sw = 0;
-        __fsub_d(10, 9, 8);
-      }
-      break;
-    }
-    default:                                                  // 0x3a FTST
-      is_sw = 0;
-      __fmov_d(10, 8);
-      break;
+  switch (k) {
+    case 0x00: __fround_r(10, 8); break;
+    case 0x80: __fround_s(10, 8); break;
+    case 0xc0: __fround_d(10, 8); break;
+    case 0x04: __fsqrt_r(10, 8); break;
+    case 0x84: __fsqrt_s(10, 8); break;
+    case 0xc4: __fsqrt_d(10, 8); break;
+    case 0x18: __fabs_r(10, 8); break;
+    case 0x98: __fabs_s(10, 8); break;
+    case 0xd8: __fabs_d(10, 8); break;
+    case 0x1a: __fneg_r(10, 8); break;
+    case 0x9a: __fneg_s(10, 8); break;
+    case 0xda: __fneg_d(10, 8); break;
+    case 0x20: __fdiv_r(10, 9, 8); break;
+    case 0xa0: __fdiv_s(10, 9, 8); break;
+    case 0xe0: __fdiv_d(10, 9, 8); break;
+    case 0x22: __fadd_r(10, 9, 8); break;
+    case 0xa2: __fadd_s(10, 9, 8); break;
+    case 0xe2: __fadd_d(10, 9, 8); break;
+    case 0x23: __fmul_r(10, 9, 8); break;
+    case 0xa3: __fmul_s(10, 9, 8); break;
+    case 0xe3: __fmul_d(10, 9, 8); break;
+    case 0x28: __fsub_r(10, 9, 8); break;
+    case 0xa8: __fsub_s(10, 9, 8); break;
+    case 0xe8: __fsub_d(10, 9, 8); break;
+    case 0x01: __fint(10, 8); break;
+    case 0x03: __fintrz(10, 8); break;
+    case 0x1e: __fgetexp(10, 8); break;
+    case 0x1f: __fgetman(10, 8); break;
+    case 0x24: __fsgldiv(10, 9, 8); break;
+    case 0x26: __fscale(10, 9, 8); break;
+    case 0x27: __fsglmul(10, 9, 8); break;
+    case 0x38: __fcmp(9, 8); break;
+    default: __ftst(8); break;                               // 0x3a
   }
-  if (is_sw) {
-    __fsethi(10, (u32)(sw >> 32));
-    __fsetlo(10, (u32)sw);
-  }
-  if (store) r = round_prec(prec);
-  else r = f10_get();
-  u32 fl = swfl;
-  if (hwfl) fl = fl | __csrr(CSR_FFLAGS);
-
-  // commit: FPSR (condition codes, exception and accrued
-  // bytes), FPIAR, the register, An
-  u32 fpsr = (__csrr(CSR_FPSR) & 0xf0ff00ffu) | d_fpcc(r) | exc_of(fl) | xexc;
-  if (o == 0x38) fpsr = fpsr & ~0x02000000u;
-  __csrw(CSR_FPSR, accrue(fpsr));
-  if (!(op & 0x100)) __csrw(CSR_FPIAR, pc);
-  mark_used();
-  if (store) fr_put(dn, r);
+  if (rframe) __csrw(CSR_FPIAR, iar);
+  if (o != 0x38 && o != 0x3a) fr_put10(dn);
   if (e.wb) __wrg(A0 + reg, e.newA);
   __wrg(GPC, pc + e.len);
   __gexit();
@@ -1085,14 +839,16 @@ entry void fpd_bcc(void) {
 // (stash() below), whose fields are at offsets from its end. FRESTORE is in
 // fpd_gen.
 
-// an operand's tag, bits 31:29: 0 normal, 1 zero, 2 infinity, 3 NaN
+// an operand's tag, bits 31:29: 0 normal, 1 zero, 2 infinity, 3 NaN, 4
+// denormalized or unnormalized
 u32 ftag(u32 w0, u32 w1, u32 w2) {
   if ((w0 << 1) >= 0xfffe0000u) {
     if ((w1 << 1) | w2) return 3u << 29;
     return 2u << 29;
   }
-  if (w1 | w2) return 0;
-  return 1u << 29;
+  if ((w1 | w2) == 0) return 1u << 29;
+  if (w1 >> 31) return 0;
+  return 4u << 29;
 }
 
 entry void fpd_save(void) {

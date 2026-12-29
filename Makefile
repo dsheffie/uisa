@@ -1,4 +1,4 @@
-# q800sim beside this checkout: its SoftFloat-3 submodule is the FPU tests' reference
+# q800sim beside this checkout: its FPU is the FPU tests' reference
 Q800SIM ?= ../q800sim
 # Regenerate everything from spec/uisa.yaml and run the checks.
 # Verilator's generated makefiles cannot live under a path containing spaces.
@@ -52,10 +52,6 @@ test: $(GEN) compiler
 	./build/test_cxx
 	python3 compiler/tests/test_ucc.py
 	python3 compiler/prog/test_prog.py 100
-	$(MAKE) -C $(Q800SIM)/softfloat/build/Linux-x86_64-GCC >/dev/null
-	c++ -std=c++17 -O1 -Imillicode -I$(Q800SIM)/softfloat/source/include -DSOFTFLOAT_FAST_INT64 -DLITTLEENDIAN=1 -o build/test_fpd_num \
-		tests/fpd/test_num.cc $(Q800SIM)/softfloat/build/Linux-x86_64-GCC/softfloat.a
-	./build/test_fpd_num 100000
 	python3 tools/gen_model.py >/dev/null
 	python3 tools/gen_millicode.py >/dev/null
 	python3 tools/check_millicode.py -q
@@ -64,6 +60,9 @@ test: $(GEN) compiler
 	./build/test_shadow
 	c++ -std=c++17 -O1 -Ibuild -Imodel -o build/test_engine tests/test_engine.cc model/uisa_engine.cc model/uisa_machine.cc
 	./build/test_engine
+	c++ -std=c++17 -O2 -w -Ibuild -Imodel -I$(Q800SIM) -o build/test_fpd tests/fpd/test_fpd.cc model/uisa_engine.cc model/uisa_machine.cc \
+		$(addprefix $(Q800SIM)/,cpu.cc ops.cc fpu.cc disasm.cc) -lcapstone
+	./build/test_fpd 300000
 	verilator --binary -Wall -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM --top-module tb_decode \
 		--Mdir $(VMDIR) build/uisa_pkg.sv tests/tb_decode.sv -o tb_decode >/dev/null
 	$(VMDIR)/tb_decode

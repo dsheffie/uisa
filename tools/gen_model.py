@@ -12,7 +12,9 @@ offset (bits 10:9 of the extension word at offset 2), and `imm` is added to
 any run-time value. Register number 60 (G_XREG) is the register named by the
 extension word at offset 2, which the front end substitutes: bits 14:12 (Dn)
 for a bitfield, MULx.L Dl or DIVx.L Dq, bits 15:12 (Dn/An) for MOVEC and MOVES (and MOVE16 Ay), bits 8:6
-for CAS Du; register 61 (G_XREG2) is bits 2:0 of it (MULx.L Dh, DIVx.L Dr, CAS Dc).
+for CAS Du, FPn in bits 9:7 for the FPU; register 61 (G_XREG2) is bits 2:0 of it
+(MULx.L Dh, DIVx.L Dr, CAS Dc), or the FPU's FPm in bits 12:10. FP_OPMODE is the op
+that replaces an FPU flow's fadd.r, by the command word's bits 6:0 (0: millicode).
 
 Second-level decode (XSEL): bitfield, MOVEC, MOVE to/from SR, MULx.L, DIVx.L, MOVES, CAS and MOVE16 (Ax)+,(Ay)+ opwords have up to XSEL_NV
 flows each, XSEL_START/LEN[XSEL_INDEX[op]*XSEL_NV + v], chosen from the
@@ -49,11 +51,11 @@ class Gen:
 
     def reg(self, tok):
         tok = tok.strip()
-        if tok in ("{dx@2}", "{rn@2}"):
+        if tok in ("{dx@2}", "{rn@2}", "{fn@2}"):
             return G_XREG
-        if tok == "{dh@2}":
+        if tok in ("{dh@2}", "{fm@2}"):
             return G_XREG2
-        return self.spec.regs[tok]
+        return self.spec.fp_regs[tok] if tok in self.spec.fp_regs else self.spec.regs[tok]
 
     def imm(self, tok):
         tok = tok.strip()
@@ -127,7 +129,7 @@ def main():
         vs = g.ex.xsel_variants(op)
         if not vs:
             continue
-        nx["movec" if op in (0x4E7A, 0x4E7B) else "bitfield" if op & 0xF8C0 == 0xE8C0 else "mull" if op & 0xFFC0 == 0x4C00 else "divl" if op & 0xFFC0 == 0x4C40 else "cas" if op & 0xF9C0 == 0x08C0 else "move16" if op & 0xFFF8 == 0xF620 else "moves" if op & 0xFF00 == 0x0E00 else "sr"] += 1
+        nx["movec" if op in (0x4E7A, 0x4E7B) else "bitfield" if op & 0xF8C0 == 0xE8C0 else "mull" if op & 0xFFC0 == 0x4C00 else "divl" if op & 0xFFC0 == 0x4C40 else "cas" if op & 0xF9C0 == 0x08C0 else "move16" if op & 0xFFF8 == 0xF620 else "moves" if op & 0xFF00 == 0x0E00 else "fpu" if op & 0xFFC0 == 0xF200 else "sr"] += 1
         xsel_index[op] = len(xsel_start) // XSEL_NV
         for v in range(XSEL_NV):
             us = g.lower(vs[v]) if v < len(vs) and vs[v] else []
@@ -157,6 +159,9 @@ def main():
     o.append("enum { XSEL_NV = %d };" % XSEL_NV)
     o.append("static const uint32_t XSEL_START[%d] = {%s};" % (len(xsel_start), ",".join(map(str, xsel_start))))
     o.append("static const uint8_t XSEL_LEN[%d] = {%s};" % (len(xsel_len), ",".join(map(str, xsel_len))))
+    om = g.ex.f["fpu"]["opmodes"]
+    o.append("static const uint16_t FP_OPMODE[128] = {%s};" % ", ".join(
+        "uisa::%s" % g.spec.by_mnemonic[om[k]].ident if k in om else "0" for k in range(128)))
     os.makedirs(BUILD, exist_ok=True)
     with open(os.path.join(BUILD, "uisa_flows.inc"), "w") as f:
         f.write("\n".join(o) + "\n")
