@@ -222,7 +222,7 @@ engine and the shadow leave coprocessor-1 instructions to the host.
 - Whether the 68040 table walk is hardware (from the rv64core/superdupersparc
   walker) or a millicode TLB refill using `probe` and a TLB-write operation
   not yet defined here.
-- The FP extension's majors 49-52 stay reserved. Exceptions the FPCR
+- The FP extension's majors 51-52 stay reserved. Exceptions the FPCR
   enables (vectors 48-54) are not taken yet.
 - Exact N and V results of the BCD ops, which the 68040 leaves undefined;
   match the reference model (Previous) once co-simulation runs.
@@ -245,7 +245,7 @@ produced them. Each spec entry's `title` names its page in the manual.
 
 # Reference (generated)
 
-Spec version **0.1-draft**. 795 concrete instruction variants.
+Spec version **0.1-draft**. 797 concrete instruction variants.
 
 ## Parameters
 
@@ -307,6 +307,7 @@ FP registers are a namespace of their own, 64 bits each, named only by the regis
 | S | `op[31:26]` `rd[25:20]` `rs1[19:14]` `fn[13:8]` `imm[7:0]` | unsigned |
 | BFI | `op[31:26]` `rd[25:20]` `rs1[19:14]` `fn[13:12]` `f[11:11]` `off[10:6]` `wid[5:1]` `rsv[0:0]` |  |
 | CG | `op[31:26]` `cond[25:22]` `imm[21:0]` | signed |
+| FC | `op[31:26]` `rsv[25:25]` `rs1[24:20]` `imm[19:0]` | signed |
 | BG | `op[31:26]` `rs1[25:20]` `cond[19:19]` `imm[18:0]` | signed |
 
 Base ops can override immediate signedness (e.g. logical immediates are zero-extended).
@@ -321,7 +322,7 @@ Base ops can override immediate signedness (e.g. logical immediates are zero-ext
 | **24** | LD16U | LD16S | LD32 | ST8 | ST16 | ST32 | LDL8 | LDL16 |
 | **32** | LDL32 | STU8 | STU16 | STU32 | PROBER | PROBEW | SYS | LD32F |
 | **40** | BFI | GBCC | GBZ | GPCADDI | GOPN | GOPZN | GOPIN | GOPIZN |
-| **48** | FP | *FP* | *FP* | *FP* | *FP* | STC | LDC | CAS |
+| **48** | FP | FCOND | GBU | *FP* | *FP* | STC | LDC | CAS |
 | **56** | GJR | GPUSHR | STPRE8 | STPRE16 | STPRE32 | STPOST8 | STPOST16 | STPOST32 |
 
 ## Base operations
@@ -407,6 +408,7 @@ No flags, full 32-bit results, unless the row says otherwise. Operand names: `a`
 | `gfault` | S | SYS fn=1 | imm |  | Raise guest exception vector imm8. Transfers to the exception entry point. |
 | `gfaultr` | S | SYS fn=16 | rs1 |  | Raise the guest exception whose vector is in rs1 (TRAP #n, computed vectors). |
 | `gbcc.<cc>` | CG | GBCC cond=cc | imm | `if (COND) GNPC_SET(GPC_INSN + b);` | Guest conditional branch (Bcc, BRA via gbcc.t). cc: t f hi ls cc cs ne eq vc vs pl mi ge lt gt le. (reads nzvc) |
+| `gb.u` | CG | GBU cond=0 | imm | `if (uin) GNPC_SET(GPC_INSN + b);` | Guest branch if the predicate u is set (FBcc, after fcond). (reads u) |
 | `gbz` | BG | GBZ cond=0 | rs1, imm | `if (a == 0) GNPC_SET(GPC_INSN + b);` | Guest branch if rs1 is zero. |
 | `gbnz` | BG | GBZ cond=1 | rs1, imm | `if (a != 0) GNPC_SET(GPC_INSN + b);` | Guest branch if rs1 is nonzero (DBF). |
 | `gjr` | I | GJR | rs1, imm | `GNPC_SET(a + b);` | Guest jump to rs1 + imm (JMP, JSR, RTS). gjr x0, abs jumps to an absolute address. |
@@ -461,6 +463,7 @@ No flags, full 32-bit results, unless the row says otherwise. Operand names: `a`
 | `ftst` | R | FP fn=43 | f:rs1 |  | The condition codes of fs1; no flag but SNAN. |
 | `fmovecr` | R | FP fn=44 | f:rd, f:rs1 |  | fd = the 68881's constant at ROM offset fs1[6:0] (the low bits of its significand), its significand rounded to the FPCR's precision in the extended range. |
 | `fexc` | R | FP fn=45 |  |  | The FPSR exception byte = CSR fflags's (the last conversion for a store), ORed into the accrued exceptions as the 68881 does; the condition codes keep their value. |
+| `fcond` | FC | FCOND | cc, imm |  | u = the FP condition cc (its code in the rs1 field; not a register) on the FPSR's condition codes. Unless imm (the branch's displacement) is odd, CSR fpused = 1 and a signaling condition with NAN set sets BSUN and accrued IOP; the rest of the FPSR and the FPIAR keep their values. (writes u) |
 | `fmov.x` | R | FP fn=48 | f:rd, f:rs1 |  | fd = fs1, all 80 bits; the FPSR is not touched. |
 | `fsethi` | R | FP fn=49 | f:rd, rs1, rs2 |  | fd = {sign and exponent rs1[31:16], significand rs2:0}: the first two longwords of an extended value in memory. |
 | `fsetlo` | R | FP fn=50 | f:rd, rs1 |  | fd's significand[31:0] = rs1; the rest keeps its value (fd is a source). |

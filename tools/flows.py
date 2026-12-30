@@ -77,6 +77,7 @@ def sext8(v):
 
 class Expander:
     def __init__(self, flows=None):
+        self.fp_conds = [c["name"] for c in uisa.load().fp_conds]
         self.f = flows or load_flows()
         self.t = self.f["temps"]
         self.millicode = set(self.f["millicode"])
@@ -238,6 +239,9 @@ class Expander:
         if op >> 12 == 6:
             d = op & 0xFF
             b["{disp_br}"] = "{br.W@2}" if d == 0 else "{br.L@2}" if d == 0xFF else str(2 + sext8(d))
+        if key == "FBcc":
+            b["{fcc}"] = self.fp_conds[op & 31]
+            b["{disp_br}"] = "{br.L@2}" if op & 0x40 else "{br.W@2}"
         if key in ("DBF", "DBcc"):
             b["{disp_br}"] = "{br.W@2}"
         if key == "LINK":
@@ -511,7 +515,7 @@ class Expander:
         return [Flow("pla", cp + [self.subst(m["bump"], {"{R}": ax}), self.subst(m["bump"], {"{R}": "{rn@2}"})]),
                 Flow("pla", cp + [self.subst(m["bump"], {"{R}": ax})])]
 
-    FPU_MODES = ("Dn", "(An)", "(An)+", "-(An)", "(d16,An)", "(d8,An,Xn)", "abs.W", "abs.L", "(d16,PC)", "(d8,PC,Xn)")
+    FPU_MODES = ("Dn", "(An)", "(An)+", "-(An)", "(d16,An)", "(d8,An,Xn)", "abs.W", "abs.L", "(d16,PC)", "(d8,PC,Xn)", "#imm")
 
     def fpu_variants(self, op):
         """FPU-gen flows by {class 2 (a source, not a store), format}: a source
@@ -537,6 +541,11 @@ class Expander:
                     put(k, m["out"][f] + [m["out_dn"][f], "fexc"])
             put(7, [m["op_reg"]])
             put(15, m["movecr"])
+            return out
+        if src[0] == "#imm":
+            for k, f in enumerate(m["formats"]):
+                if f in m["imm"]:
+                    put(8 + k, m["imm"][f] + m["cvt"][f] + [m["op_mem"]])
             return out
         for k, f in enumerate(m["formats"]):
             if f == "P":

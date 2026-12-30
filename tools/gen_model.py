@@ -73,6 +73,8 @@ class Gen:
         for kind, tok in zip(v.operands, toks):
             if kind in ("rd", "rs1", "rs2"):
                 f[kind] = self.reg(tok)
+            elif kind == "cc":
+                f["rs1"] = self.spec.fp_cond_by_name[tok]
             elif kind == "mem":
                 m = re.match(r"^(.*)\((.+)\)$", tok)
                 f["rs1"] = self.reg(m.group(2))

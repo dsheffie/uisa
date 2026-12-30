@@ -222,7 +222,7 @@ engine and the shadow leave coprocessor-1 instructions to the host.
 - Whether the 68040 table walk is hardware (from the rv64core/superdupersparc
   walker) or a millicode TLB refill using `probe` and a TLB-write operation
   not yet defined here.
-- The FP extension's majors 49-52 stay reserved. Exceptions the FPCR
+- The FP extension's majors 51-52 stay reserved. Exceptions the FPCR
   enables (vectors 48-54) are not taken yet.
 - Exact N and V results of the BCD ops, which the 68040 leaves undefined;
   match the reference model (Previous) once co-simulation runs.

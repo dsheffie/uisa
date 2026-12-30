@@ -186,6 +186,7 @@ ops:
     reg: ["s.{cc} {T}", "mov.8.nf {D}, {T}"]
     mem: ["s.{cc} {D}"]
   Bcc: {any: ["gbcc.{cc} {disp_br}"]}
+  FBcc: {any: ["fcond {fcc}, {disp_br}", "gb.u {disp_br}"]}
   BRA: {any: ["gbcc.t {disp_br}"]}
   BSR: {any: ["gpushr a7, {len}", "gbcc.t {disp_br}"]}
   # DBF: branch unless the old count was 0, so the test reads Dn.W before the
@@ -295,7 +296,6 @@ millicode:
   - BFSET
   - BFINS
   - FPU-gen
-  - FBcc
   - FScc/FDBcc/FTRAPcc
   - FSAVE
   - FRESTORE
@@ -464,7 +464,7 @@ move16:
 # (bits 12:10), and for `fadd.r` the op `opmodes` gives for command bits 6:0,
 # which has its operands in rs1 and rs2, or its only one, rs2 here, in rs1.
 # The op that sets the FPSR also sets FPIAR and fpused, so a flow is just the
-# operand's conversion and the op. FMOVEM, packed decimal, immediates, invalid
+# operand's conversion and the op. FMOVEM, packed decimal, extended immediates, invalid
 # forms and the opmodes a 68040 leaves to software stay in millicode.
 # {V} {W} {T} hold the operand's longs, in order.
 fpu:
@@ -472,6 +472,9 @@ fpu:
   formats: [L, S, X, P, W, D, B]
   size: {L: 4, S: 4, X: 12, W: 2, D: 8, B: 1}
   dn: {L: [], S: [], W: ["sext16 {V}, {Dn}"], B: ["sext8 {V}, {Dn}"]}
+  # an immediate's longs, from the extension words after the command word
+  imm: {L: ["addi {V}, x0, {imm.L@4}"], S: ["addi {V}, x0, {imm.L@4}"], W: ["addi {V}, x0, {imm.W@4}"],
+        B: ["addi {V}, x0, {d8@4}"], D: ["addi {V}, x0, {imm.L@4}", "addi {W}, x0, {imm.L@8}"]}
   cvt: {L: ["fcvt.x.l f8, {V}"], S: ["fcvt.x.s f8, {V}"], W: ["fcvt.x.l f8, {V}"], B: ["fcvt.x.l f8, {V}"],
         D: ["fcvt.x.d f8, {V}, {W}"], X: ["fsethi f8, {V}, {W}", "fsetlo f8, {T}"]}
   op_mem: "fadd.r {FPn}, {FPn}, f8"

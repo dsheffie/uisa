@@ -759,7 +759,7 @@ entry void fpd_cc(void) {
     u32 d16 = e01 & 0xffff;
     u32 npc = pc + 6;
     u32 dn = __rdg(reg);
-    if (d16 & 1) {                                  // an odd target: as fpd_bcc's
+    if (d16 & 1) {                                  // an odd target: address error, at the gexit
       __wrg(GPC, pc + 4 + (s16)d16);
       __gexit();
     }
@@ -800,36 +800,6 @@ entry void fpd_cc(void) {
   fcond_bsun(fpsr, cc);
   if (e.wb) __wrg(A0 + reg, e.newA);
   __wrg(GPC, pc + e.len);
-  __gexit();
-}
-
-// ---------------------------------------------------------------------------
-// FBcc (FNOP is FBF.W 0)
-
-entry void fpd_bcc(void) {
-  u32 op = __opword();
-  u32 e01 = __ext01();
-  u32 pc = __rdg(GPC);
-  u32 cc = op & 0x3f;
-  u32 d;
-  u32 len;
-  if (op & 0x40) {
-    d = e01;
-    len = 6;
-  } else {
-    d = (s16)(e01 >> 16);
-    len = 4;
-  }
-  if (d & 1) {                                      // an odd target: address error, at the gexit
-    __wrg(GPC, pc + 2 + d);
-    __gexit();
-  }
-  u32 fpsr = __csrr(CSR_FPSR);
-  u32 t = fcond(fpsr, cc);
-  mark_used();
-  fcond_bsun(fpsr, cc);
-  if (t) __wrg(GPC, pc + 2 + d);
-  else __wrg(GPC, pc + len);
   __gexit();
 }
 

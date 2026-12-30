@@ -48,6 +48,8 @@ def describe(spec, v):
         return None
     if v.mnemonic in ("lui", "auipc"):
         return None
+    if "cc" in v.operands:                        # PLA-only (fcond, FBcc's)
+        return None
     if v.kind in ("cas", "mov16"):                # PLA-only (68k CAS, MOVE16); millicode uses ldl/stu
         return None
     args, rng, tmpl = [], [], []

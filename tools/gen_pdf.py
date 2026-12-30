@@ -607,7 +607,8 @@ def front(spec, d):
 
     o.append(r"\section{Conditions}")
     for title, cs in (("Base conditions (\\texttt{b}, register compare)", d["base_conds"]),
-                      ("Guest conditions (the 68k's, on the renamed flags)", d["guest_conds"])):
+                      ("Guest conditions (the 68k's, on the renamed flags)", d["guest_conds"]),
+                      ("FP conditions (the FPSR's codes; 16-31 are signaling)", d["fp_conds"])):
         o.append(r"\subsection*{%s}" % title)
         o.append(r"\begin{center}\small\begin{tabular}{@{}lll@{}}\hline Code & Name & Condition \\ \hline")
         for c in cs:

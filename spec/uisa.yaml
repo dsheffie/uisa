@@ -108,6 +108,42 @@ guest_conds:
   - {code: 14, name: gt, expr: "!Z && (N == V)"}
   - {code: 15, name: le, expr: "Z || (N != V)"}
 
+# FP condition codes, in 68881 encoding order, on the FPSR's N, Z and NAN. 16-31
+# are the same conditions, signaling: BSUN is set when NAN is.
+fp_conds:
+  - {code: 0, name: "f", expr: "0"}
+  - {code: 1, name: "eq", expr: "Z"}
+  - {code: 2, name: "ogt", expr: "!(NAN || Z || N)"}
+  - {code: 3, name: "oge", expr: "Z || !(NAN || N)"}
+  - {code: 4, name: "olt", expr: "N && !(NAN || Z)"}
+  - {code: 5, name: "ole", expr: "Z || (N && !NAN)"}
+  - {code: 6, name: "ogl", expr: "!(NAN || Z)"}
+  - {code: 7, name: "or", expr: "!NAN"}
+  - {code: 8, name: "un", expr: "NAN"}
+  - {code: 9, name: "ueq", expr: "NAN || Z"}
+  - {code: 10, name: "ugt", expr: "NAN || !(N || Z)"}
+  - {code: 11, name: "uge", expr: "NAN || Z || !N"}
+  - {code: 12, name: "ult", expr: "NAN || (N && !Z)"}
+  - {code: 13, name: "ule", expr: "NAN || Z || N"}
+  - {code: 14, name: "ne", expr: "!Z"}
+  - {code: 15, name: "t", expr: "1"}
+  - {code: 16, name: "sf", expr: "0"}
+  - {code: 17, name: "seq", expr: "Z"}
+  - {code: 18, name: "gt", expr: "!(NAN || Z || N)"}
+  - {code: 19, name: "ge", expr: "Z || !(NAN || N)"}
+  - {code: 20, name: "lt", expr: "N && !(NAN || Z)"}
+  - {code: 21, name: "le", expr: "Z || (N && !NAN)"}
+  - {code: 22, name: "gl", expr: "!(NAN || Z)"}
+  - {code: 23, name: "gle", expr: "!NAN"}
+  - {code: 24, name: "ngle", expr: "NAN"}
+  - {code: 25, name: "ngl", expr: "NAN || Z"}
+  - {code: 26, name: "nle", expr: "NAN || !(N || Z)"}
+  - {code: 27, name: "nlt", expr: "NAN || Z || !N"}
+  - {code: 28, name: "nge", expr: "NAN || (N && !Z)"}
+  - {code: 29, name: "ngt", expr: "NAN || Z || N"}
+  - {code: 30, name: "sne", expr: "!Z"}
+  - {code: 31, name: "st", expr: "1"}
+
 # ---------------------------------------------------------------------------
 # Instruction formats. Bit ranges are [hi, lo], inclusive. Every format covers
 # all 32 bits exactly (checked by the generator). `imm` attributes: signed,
@@ -140,9 +176,10 @@ formats:
   BFI: {fields: [[op,31,26],[rd,25,20],[rs1,19,14],[fn,13,12],[f,11,11],["off",10,6],[wid,5,1],[rsv,0,0]]}
   # guest control flow: displacements are bytes, relative to the guest instruction's address
   CG:  {fields: [[op,31,26],[cond,25,22],[imm,21,0]], imm: {signed: true, scale: 1}}
+  FC:  {fields: [[op,31,26],[rsv,25,25],[rs1,24,20],[imm,19,0]], imm: {signed: true, scale: 1}}
   BG:  {fields: [[op,31,26],[rs1,25,20],[cond,19,19],[imm,18,0]], imm: {signed: true, scale: 1}}
 
-# Major opcodes (bits 31:26). Unlisted values are reserved; 49..52 are held
+# Major opcodes (bits 31:26). Unlisted values are reserved; 51..52 are held
 # for the FP extension's future (48 is its first major).
 majors:
   ALU: 0
@@ -194,6 +231,8 @@ majors:
   GOPIN: 46
   GOPIZN: 47
   FP: 48          # floating point (fp_regs; fn selects)
+  FCOND: 49       # fcond: an FP condition into u
+  GBU: 50         # gb.u: the guest branch on u
   STC: 53         # conditional stores (st.c, stu.c), on u
   LDC: 54         # conditional loads (ld.c), on u
   CAS: 55
@@ -303,6 +342,7 @@ base_ops:
   # when the guest instruction ends (end of a PLA flow, or gexit), so the rest of
   # the flow still executes. GPC_INSN is the current guest instruction's address.
   - {family: gbcc, title: "Guest Branch on Condition", major: GBCC, per_cond: guest, fmt: CG, asm: [imm], unit: br, cti: gbranch, reads_flags: [nzvc], sem: "if (COND) GNPC_SET(GPC_INSN + b);", desc: "Guest conditional branch (Bcc, BRA via gbcc.t)."}
+  - {name: gb.u, title: "Guest Branch on Predicate", major: GBU, cond: 0, fmt: CG, asm: [imm], unit: br, cti: gbranch, reads_flags: [u], sem: "if (uin) GNPC_SET(GPC_INSN + b);", desc: "Guest branch if the predicate u is set (FBcc, after fcond)."}
   - {name: gbz, title: "Guest Branch if Zero",     major: GBZ, cond: 0, fmt: BG, asm: [rs1, imm], unit: br, cti: gbranch, sem: "if (a == 0) GNPC_SET(GPC_INSN + b);", desc: "Guest branch if rs1 is zero."}
   - {name: gbnz, title: "Guest Branch if Nonzero",    major: GBZ, cond: 1, fmt: BG, asm: [rs1, imm], unit: br, cti: gbranch, sem: "if (a != 0) GNPC_SET(GPC_INSN + b);", desc: "Guest branch if rs1 is nonzero (DBF)."}
   - {name: gjr, title: "Guest Jump Register",     major: GJR, fmt: I, asm: [rs1, imm], imm_signed: true, unit: br, cti: gjump, sem: "GNPC_SET(a + b);", desc: "Guest jump to rs1 + imm (JMP, JSR, RTS). gjr x0, abs jumps to an absolute address."}
@@ -375,6 +415,9 @@ base_ops:
   - {name: ftst, title: "FP Test", major: FP, fn: 43, fmt: R, asm: [rs1], fp: [rs1], unit: fpu, sets: fpsr, desc: "The condition codes of fs1; no flag but SNAN."}
   - {name: fmovecr, title: "FP Move Constant", major: FP, fn: 44, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, sets: fpsr, desc: "fd = the 68881's constant at ROM offset fs1[6:0] (the low bits of its significand), its significand rounded to the FPCR's precision in the extended range."}
   - {name: fexc, title: "FP Post Exceptions", major: FP, fn: 45, fmt: R, asm: [], fp: [], unit: fpu, sets: fpsr, desc: "The FPSR exception byte = CSR fflags's (the last conversion for a store), ORed into the accrued exceptions as the 68881 does; the condition codes keep their value."}
+  # FBcc's condition. An FBcc whose target is odd is an address error and leaves
+  # the FPSR alone, so fcond is given the displacement too.
+  - {name: fcond, title: "FP Condition", major: FCOND, fmt: FC, asm: [cc, imm], unit: fpu, writes_flags: [u], sets: fpcond, desc: "u = the FP condition cc (its code in the rs1 field; not a register) on the FPSR's condition codes. Unless imm (the branch's displacement) is odd, CSR fpused = 1 and a signaling condition with NAN set sets BSUN and accrued IOP; the rest of the FPSR and the FPIAR keep their values."}
   - {name: fmov.x, title: "FP Move", major: FP, fn: 48, fmt: R, asm: [rd, rs1], fp: [rd, rs1], unit: fpu, desc: "fd = fs1, all 80 bits; the FPSR is not touched."}
   - {name: fsethi, title: "FP Set High Words", major: FP, fn: 49, fmt: R, asm: [rd, rs1, rs2], fp: [rd], unit: fpu, desc: "fd = {sign and exponent rs1[31:16], significand rs2:0}: the first two longwords of an extended value in memory."}
   - {name: fsetlo, title: "FP Set Low Word", major: FP, fn: 50, fmt: R, asm: [rd, rs1], fp: [rd], unit: fpu, reads_rd: true, desc: "fd's significand[31:0] = rs1; the rest keeps its value (fd is a source)."}

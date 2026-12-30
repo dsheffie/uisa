@@ -48,6 +48,5 @@ handlers:
   PTEST: ptest_insn
   FPU-gen: fpd_gen
   "FScc/FDBcc/FTRAPcc": fpd_cc
-  FBcc: fpd_bcc
   FSAVE: fpd_save
   FRESTORE: fpd_gen

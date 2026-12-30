@@ -188,7 +188,8 @@ def gen_sv(spec):
         body = ["d.op = %s;" % v.ident, "d.valid = 1'b1;"]
         for reg in ("rd", "rs1", "rs2"):
             if reg in f:
-                body.append("d.%s = insn[%d:%d];" % (reg, f[reg].hi, f[reg].lo))
+                pad = "" if f[reg].width == 6 else "%d'd0, " % (6 - f[reg].width)
+                body.append(("d.%s = {%sinsn[%d:%d]};" if pad else "d.%s = %sinsn[%d:%d];") % (reg, pad, f[reg].hi, f[reg].lo))
         if "sp" in f:
             body.append("d.space = insn[%d:%d];" % (f["sp"].hi, f["sp"].lo))
         if "cond" in v.fixed:
@@ -402,6 +403,11 @@ struct opinfo {
         e = _re.sub(r"\b([NZVC])\b", lambda m: m.group(1).lower() + "in", e)
         g.append("  case %d: return %s; // %s" % (c["code"], e, c["name"]))
     g += ["  }", "  return false;", "}", ""]
+    g.append("static inline bool fp_cond(unsigned code, bool nin, bool zin, bool nanin) {")
+    g.append("  switch (code) {")
+    for c in spec.fp_conds:
+        g.append("  case %d: return %s; // %s" % (c["code"], _re.sub(r"\b(NAN|N|Z)\b", lambda m: m.group(1).lower() + "in", c["expr"]), c["name"]))
+    g += ["  }", "  return false;", "}", ""]
     g.append("static inline bool base_cond(unsigned code, uint32_t a, uint32_t b) {")
     g.append("  switch (code) {")
     for c in spec.base_conds:
@@ -566,7 +572,7 @@ def gen_doc(spec):
         cells = []
         for col in range(8):
             n = row * 8 + col
-            cells.append(inv.get(n, "*FP*" if 49 <= n <= 52 else "-"))
+            cells.append(inv.get(n, "*FP*" if 51 <= n <= 52 else "-"))
         out.append("| **%d** | %s |" % (row * 8, " | ".join(cells)))
     out.append("")
 

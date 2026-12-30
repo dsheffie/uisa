@@ -398,6 +398,17 @@ void Machine::fpop(const uisa_fuop &u) {
   int prec = pr == 3 ? fx80::P_D : pr;          // .r (3 acts as double)
   uint32_t exc = 0, ir = 0;
   num_t r;
+  if (u.op == UISA_FCOND) {
+    // FBcc's condition; one whose displacement is odd changes no CSR
+    const unsigned c = u.rs1;
+    const bool n = (fpsr >> 27) & 1, z = (fpsr >> 26) & 1, nan = (fpsr >> 24) & 1;
+    U = fp_cond(c, n, z, nan);
+    if (!(imm(u) & 1)) {
+      csr[0x24] = 1;
+      if ((c & 16) && nan) fpsr |= 0x8080;                 // BSUN, accrued IOP
+    }
+    return;
+  }
   // the moves, and the conversions of loads and stores
   bool plain = true, out = false;
   switch (u.op) {
@@ -532,6 +543,8 @@ void Machine::base(const uisa_fuop &u, uint32_t a, uint32_t b, uint32_t IMM) {
     why = std::string("no semantics for ") + o.mnem;
     return;
   }
+  // an odd branch target is an address error whether or not it is taken (the 68040)
+  if (o.cti == CTI_GBRANCH && ((gpc_insn + IMM) & 1)) GNPC_SET(gpc_insn + IMM);
   if (o.writes_rd) R[u.rd] = r;
   next_pc = npc;
 }
@@ -550,6 +563,7 @@ bool Machine::guest_write(const uisa_fuop &u) const {
     return true;
   if (o.unit == UNIT_FPU && (o.fpregs & 1) && u.rd < 8) return true;   // FP0-FP7
   if (o.sets_fpsr) return true;
+  if (u.op == UISA_FCOND) return true;   // fpused, BSUN
   return false;
 }
 
@@ -765,6 +779,9 @@ Flow select_flow(uint16_t cur_op, uint16_t sr, uint32_t pc, Mem &mem) {
   // 12:10, and the op bits 6:0's
   if ((cur_op & 0xffc0) == 0xf200 && mem.ifetch(pc + 2, 2, e)) {
     const uint32_t cls = e >> 13, fmt = (e >> 10) & 7;
+    // an immediate's length is by its format (L and S: the table's 8 bytes;
+    // X and P stay in millicode, which sizes them)
+    if (cur_op == 0xf23c && cls == 2) f.ilen = fmt == 5 ? 12 : fmt == 4 || fmt == 6 ? 6 : f.ilen;
     const bool cr = cls == 2 && fmt == 7;
     int v = cls == 0 ? 7 : cls == 2 ? 8 + (int)fmt : cls == 3 && fmt != 7 ? (int)fmt : -1;
     if ((cls == 0 || cls == 2) && !cr && !FP_OPMODE[e & 0x7f]) v = -1;

@@ -61,7 +61,7 @@ def test_u(spec):
                 if v is not None:
                     expect(v.mnemonic.startswith("stu.c." if ul else "st.c.") and v.bytes == (1, 2, 4)[sz],
                            "st.c sz=%d ul=%d is %s" % (sz, ul, v.mnemonic))
-    for major in range(49, 53):
+    for major in range(51, 53):
         expect(all(spec.match((major << 26) | x) is None for x in (0, 0x3ffffff)), "major %d stays reserved (FP)" % major)
     # major 48 is FP: its register fields name FP registers where the op says so
     fpenc = {
@@ -100,10 +100,12 @@ def test_u(spec):
     rd_u = sorted(v.mnemonic for v in spec.variants if "u" in v.reads_flags)
     wr_u = sorted(v.mnemonic for v in spec.variants if "u" in v.writes_flags)
     sfx = [s["suffix"] for s in spec.spaces]
-    want_rd = sorted(["b.u", "b.nu"] + ["%s.%s" % (f, x) for x in sfx for f in
+    want_rd = sorted(["b.u", "b.nu", "gb.u"] + ["%s.%s" % (f, x) for x in sfx for f in
                                         ("probe.r.ua", "probe.w.ua", "ld.c.8u", "ld.c.8s", "ld.c.16u", "ld.c.16s",
                                          "ld.c.32", "st.c.8", "st.c.16", "st.c.32", "stu.c.8", "stu.c.16", "stu.c.32")])
-    want_wr = sorted("%s.%s" % (f, x) for x in sfx for f in ("probe.r.us", "probe.r.ua", "probe.w.us", "probe.w.ua"))
+    want_wr = sorted(["%s.%s" % (f, x) for x in sfx for f in ("probe.r.us", "probe.r.ua", "probe.w.us", "probe.w.ua")] +
+                     ["fcond"])
+    expect([c["code"] for c in spec.fp_conds] == list(range(32)), "the 32 FP conditions, in order")
     expect(rd_u == want_rd, "readers of u: %s" % rd_u)
     expect(wr_u == want_wr, "writers of u: %s" % wr_u)
     expect(all(v.locked == "end" for v in spec.variants if v.mnemonic.startswith("stu.c.")), "stu.c ends the lock")
@@ -158,7 +160,9 @@ def main():
             for name, f in v.fmt.fields.items():
                 if name in v.fixed or name == "rsv":
                     continue
-                if name in ("rd", "rs1", "rs2"):
+                if name == "rs1" and "cc" in v.operands:
+                    vals[name] = rnd.randrange(32)
+                elif name in ("rd", "rs1", "rs2"):
                     vals[name] = rnd.choice(fp_regs if name in spec.fp_fields(v) else regs)
                 elif name == "imm":
                     signed, scale = spec.imm_info(v)

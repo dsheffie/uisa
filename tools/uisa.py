@@ -116,6 +116,8 @@ class Spec:
         self.spaces = d["spaces"]
         self.base_conds = d["base_conds"]
         self.guest_conds = d["guest_conds"]
+        self.fp_conds = d["fp_conds"]
+        self.fp_cond_by_name = {c["name"]: c["code"] for c in self.fp_conds}
         self.csrs = d["csrs"]
         self.csr_by_name = {c["name"]: c["num"] for c in self.csrs}
         self.csr_by_num = {c["num"]: c["name"] for c in self.csrs}
@@ -156,9 +158,10 @@ class Spec:
     def _expand_base(self, ops):
         for op in ops:
             fmt = self.formats[op["fmt"]]
-            check_u_decl("base op %s" % op.get("name", op.get("family")), op.get("sem"),
-                         self._flag_resources(op.get("reads_flags", [])),
-                         self._flag_resources(op.get("writes_flags", [])))
+            if op.get("unit") != "fpu":         # (the FP ops have no sem)
+                check_u_decl("base op %s" % op.get("name", op.get("family")), op.get("sem"),
+                             self._flag_resources(op.get("reads_flags", [])),
+                             self._flag_resources(op.get("writes_flags", [])))
             common = dict(kind="base", unit=op.get("unit", "alu"), sem=op.get("sem"),
                           desc=op.get("desc", ""), note=op.get("note", ""),
                           cti=op.get("cti"), serialize=op.get("serialize", False),
@@ -479,6 +482,10 @@ class Spec:
                     vals["imm"] = self.num(tok)
             elif kind in ("off", "wid"):
                 vals[kind] = self.num(tok) & 31
+            elif kind == "cc":                  # an FP condition, in the rs1 field
+                if tok not in self.fp_cond_by_name:
+                    raise SpecError("unknown FP condition %r" % tok)
+                vals["rs1"] = self.fp_cond_by_name[tok]
             else:
                 raise SpecError("operand kind %s" % kind)
         return self.encode(v, vals)
@@ -522,6 +529,8 @@ class Spec:
                 out.append("%d(%s)" % (vals["imm"], self.reg_by_index.get(vals["rs1"], "r%d" % vals["rs1"])))
             elif kind == "csr":
                 out.append(self.csr_by_num.get(vals["imm"], str(vals["imm"])))
+            elif kind == "cc":
+                out.append(self.fp_conds[vals["rs1"]]["name"])
             elif kind in ("imm", "off", "wid"):
                 out.append(str(vals[kind]))
         return (v.mnemonic + " " + ", ".join(out)).strip()
