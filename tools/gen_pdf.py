@@ -12,12 +12,13 @@ with the spec:
     make pdf        # = python3 tools/gen_pdf.py
 
 Writes build/pdf/uisa.tex, runs pdflatex there until the table of contents
-settles, and copies the result to doc/uisa.pdf. The PDF carries no date or
-random ID, so regenerating an unchanged spec gives an identical file. Needs a TeX installation
+settles, and copies the result to doc/uisa.pdf. The page footer has the git
+commit and the build date; there is no other date or random ID. Needs a TeX installation
 with tikz, listings, enumitem, fancyhdr, titlesec and hyperref.
 """
 
 import collections
+import datetime
 import os
 import re
 import shutil
@@ -813,7 +814,10 @@ PREAMBLE = r"""\pdfinfoomitdate=1 \pdftrailerid{} \pdfsuppressptexinfo=-1
 \fancyhf{}
 \fancyhead[L]{\sffamily\small @NAME@ @VERSION@}
 \fancyhead[R]{\sffamily\small\nouppercase{\rightmark}}
+\fancyfoot[L]{\sffamily\small @COMMIT@}
 \fancyfoot[C]{\sffamily\small\thepage}
+\fancyfoot[R]{\sffamily\small Built @DATE@}
+\fancypagestyle{plain}{\fancyhead{}\renewcommand{\headrulewidth}{0pt}}
 \renewcommand{\headrulewidth}{0.4pt}
 \newlist{insnfields}{description}{1}
 \setlist[insnfields]{leftmargin=7em,labelwidth=6.5em,labelsep=0.5em,align=left,font=\normalfont,itemsep=2pt}
@@ -826,6 +830,16 @@ PREAMBLE = r"""\pdfinfoomitdate=1 \pdftrailerid{} \pdfsuppressptexinfo=-1
 """
 
 
+def commit():
+    """the git commit, marked if tracked files differ from it; empty outside a git checkout"""
+    def git(*a):
+        return subprocess.run(("git", "-C", ROOT) + a, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
+    h = git("rev-parse", "--short", "HEAD")
+    if not h:
+        return ""
+    return "git " + h + (" (modified)" if git("status", "--porcelain", "--untracked-files=no") else "")
+
+
 def main():
     spec = uisa.load()
     d = spec.d
@@ -833,7 +847,8 @@ def main():
         for e in d[sec]:
             if not e.get("title"):
                 raise SystemExit("gen_pdf: %s %s has no title" % (sec, e.get("name") or e.get("family")))
-    o = [PREAMBLE.replace("@NAME@", esc(d.get("name", "uisa"))).replace("@VERSION@", esc(d.get("version", "")))]
+    o = [PREAMBLE.replace("@NAME@", esc(d.get("name", "uisa"))).replace("@VERSION@", esc(d.get("version", "")))
+         .replace("@COMMIT@", commit()).replace("@DATE@", datetime.date.today().isoformat())]
     o.append(r"\begin{titlepage}\centering\vspace*{2in}"
              r"{\sffamily\bfseries\fontsize{40}{44}\selectfont %s\par}\vspace{0.4in}"
              r"{\sffamily\Large A micro-ISA for a 68040 micro-engine\par}\vspace{0.2in}"

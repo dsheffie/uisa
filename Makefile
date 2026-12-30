@@ -33,10 +33,9 @@ flows: doc/flows.md
 
 # the PDF reference manual (needs pdflatex with tikz, listings, enumitem,
 # fancyhdr, titlesec, changepage, longtable and hyperref); not part of `test`
-doc/uisa.pdf: spec/uisa.yaml spec/flows.yaml doc/intro.md tools/gen_pdf.py tools/uisa.py tools/flows.py tools/m68kdec.py
+# (built every time: its footer has the git commit and the date)
+pdf:
 	python3 tools/gen_pdf.py
-
-pdf: doc/uisa.pdf
 
 # the millicode C compiler (compiler/, CMake; needs flex and bison; the first
 # build downloads and builds z3)
