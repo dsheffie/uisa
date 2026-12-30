@@ -315,7 +315,10 @@ millicode:
 # memory it picks the flow by the number of bytes the field touches,
 # n = ((offset & 7) + width + 7) / 8, and reads and writes exactly those bytes.
 # Everything else (register offset or width, a 5-byte field, BFFFO on memory)
-# stays in millicode.
+# stays in millicode, and so does BFCHG on a field of more than one byte
+# (one_byte): the field can cross into a page that is not writable, and the
+# restart after that fault would flip the bytes already stored back. The
+# routine checks both pages first. (Repeating the others changes nothing.)
 #
 # Values the front end takes from the extension word:
 #   {bf}   packed field descriptor for bfextui/bfextsi/bfinsi: for a register,
@@ -350,7 +353,7 @@ bitfield:
     BFFFO:  {reg_only: true, body: ["bfextsi {F}, {V}, {bf}", "mov.32 x0, {F}", "addi {T}, x0, {bfd}", "bfffo {Dx}, {V}, {T}"]}
     BFCLR:  {write: true, body: ["bfextsi {F}, {V}, {bf}", "mov.32 x0, {F}", "bfinsi {V}, x0, {bf}"]}
     BFSET:  {write: true, body: ["bfextsi {F}, {V}, {bf}", "mov.32 x0, {F}", "addi {F}, x0, -1", "bfinsi {V}, {F}, {bf}"]}
-    BFCHG:  {write: true, body: ["bfextsi {F}, {V}, {bf}", "mov.32 x0, {F}", "orn {F}, x0, {F}", "bfinsi {V}, {F}, {bf}"]}
+    BFCHG:  {write: true, one_byte: true, body: ["bfextsi {F}, {V}, {bf}", "mov.32 x0, {F}", "orn {F}, x0, {F}", "bfinsi {V}, {F}, {bf}"]}
     BFINS:  {write: true, body: ["bfextsi {F}, {Dx}, {bfi}", "mov.32 x0, {F}", "bfinsi {V}, {Dx}, {bf}"]}
 
 # MOVEC: a second-level decode on the extension word. The front end knows S

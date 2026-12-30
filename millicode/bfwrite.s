@@ -76,6 +76,25 @@ bw_ld_done:
         b.ne    x8, x6, bw_have
         ld.8u.gd x15, 4(x23)
 bw_have:
+        ; A field can cross into a second page, and a fault restarts the
+        ; instruction: BFCHG would flip the bytes already stored back. So both
+        ; pages must be writable before the flags or any byte change. On one
+        ; that is not, storing a byte back unchanged takes the fault, where the
+        ; stores in order would: at the field's first byte, or the second page's.
+        probe.w.us.gd x5, 0(x23)
+        b.u     bw_page2
+        ld.8u.gd x16, 0(x23)
+        st.8.gd x16, 0(x23)
+bw_page2:
+        add     x6, x23, x8
+        addi    x6, x6, -1              ; the field's last byte
+        probe.w.us.gd x5, 0(x6)
+        b.u     bw_write
+        srli    x6, x6, 12
+        slli    x6, x6, 12
+        ld.8u.gd x16, 0(x6)
+        st.8.gd x16, 0(x6)
+bw_write:
         sll     x13, x14, x7            ; field at bit 31
         b.eq    x7, x0, bw_have2
         addi    x6, x0, 8

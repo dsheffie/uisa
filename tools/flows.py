@@ -344,6 +344,7 @@ class Expander:
         """Flows for a bitfield opword with immediate offset and width, keyed by
         n = bytes the field touches (1-4), plus "long" (a whole long at a byte
         boundary); a register operand has one flow, returned for every n.
+        A None flow (one_byte) uses millicode.
         None if the opword always uses millicode."""
         if op & 0xF8C0 != 0xE8C0:
             return None
@@ -369,6 +370,9 @@ class Expander:
         disp = "{bfb@2}" if disp == "0" else disp[:-1] + "|bf}"
         out = {}
         for n in (1, 2, 3, 4):
+            if n > 1 and spec.get("one_byte"):
+                out[n] = out["long"] = None
+                continue
             b2 = dict(b, **{"{V}": t["t0"], "{bf}": "{bfm%d@2}, {bfw@2}" % n, "{base}": base,
                             "{disp}": disp, "{disp2}": disp + "+2"})
             lines = list(pre) + self.f["bitfield"]["load"][n] + spec["body"]
@@ -679,7 +683,7 @@ def labeled_variants(ex, op):
     out = []
     vs = ex.bf_variants(op) or {}
     for n, v in vs.items():
-        if n in (2, 3, 4) and v is vs[1] or (n == "long" and v is vs[1 if op & 0x38 == 0 else 4]):
+        if v is None or n in (2, 3, 4) and v is vs[1] or (n == "long" and v is vs[1 if op & 0x38 == 0 else 4]):
             continue
         what = "whole long" if n == "long" else ("register" if op & 0x38 == 0 else "field in %d byte%s" % (n, "s" if n > 1 else ""))
         out.append(("immediate offset/width, %s" % what, v, False))

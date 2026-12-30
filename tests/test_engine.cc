@@ -375,6 +375,66 @@ int main() {
     h.mem[0x102] = e1 >> 8; h.mem[0x103] = e1 & 0xff; h.mem[0x104] = e2 >> 8; h.mem[0x105] = e2 & 0xff;
     expect(violation(h, 0x0efc, s, "cas2 (rn2) read-only"), false, "cas2 (rn2) read-only");
   }
+  {  // Bit-field writes across two pages, with the offset in a register
+     // (bfwrite) and BFCHG's with an immediate one: either page read-only must fault at that page's first byte
+     // before anything changes. BFCHG used to store into the good page first,
+     // and the restart then flipped those bits back.
+    struct ProbeHost : Host {
+      uint32_t probe(int, uint32_t va, bool) override {      // MMUSR: page, W, R
+        int p = prm(va);
+        return (va & 0xfffff000) | (p & 1 ? 1 : 0) | (p & 2 ? 0 : 4);
+      }
+    };
+    static const char *const NAME[5] = {"bfchg", "bfclr", "bfset", "bfins", "bfchg #"};
+    static const uint16_t OP[5] = {0xead0, 0xecd0, 0xeed0, 0xefd0, 0xead0};
+    // (first byte, bit offset, width): 5, 4, 3 and 2 bytes, 1 to 4 of them on the second page
+    static const struct { uint32_t a; int off, w; } F[] = {
+      {0x1ffc, 4, 32}, {0x1ffd, 4, 32}, {0x1fff, 4, 32}, {0x1ffe, 0, 32}, {0x1ffe, 3, 18}, {0x1fff, 7, 2}};
+    for (int k = 0; k < 5; k++) {                            // 4: BFCHG, immediate offset
+      for (const auto &f : F) {
+        for (int bad = 0; bad < 3; bad++) {                  // 0 none, 1 and 2: that page is read-only
+          ProbeHost h;
+          uisa_m68k_state s = state(0x100, 0x2700);
+          s.r[8] = f.a;
+          s.r[1] = (uint32_t)f.off;
+          s.r[3] = 0x5a5a1234;
+          uint16_t ext = (uint16_t)(k == 4 ? f.off << 6 | (f.w & 31) : 3 << 12 | 0x800 | 1 << 6 | (f.w & 31));
+          h.mem[0x102] = (uint8_t)(ext >> 8);
+          h.mem[0x103] = (uint8_t)ext;
+          uint64_t v = 0x9c3a5f0e71ull;                      // the five bytes at f.a
+          for (int i = 0; i < 5; i++) h.mem[f.a + (uint32_t)i] = (uint8_t)(v >> (32 - 8 * i));
+          if (bad) h.perm[(uint32_t)bad] = 1;
+          char b[96];
+          snprintf(b, sizeof b, "%s %x{%d:%d} page %d read-only", NAME[k], f.a, f.off, f.w, bad);
+          EngineResult r;
+          int st = engine_step(OP[k], s, h, r);
+          if (st != E_DONE) { printf("FAIL: %s: engine status %d (%s)\n", b, st, r.why.c_str()); fails++; continue; }
+          const EngineStore *stop = nullptr;
+          for (const EngineStore &w : r.stores) {
+            if (!h.writable(w)) { stop = &w; break; }
+            for (int i = 0; i < w.size; i++) h.mem[w.addr + (uint32_t)i] = (uint8_t)(w.value >> (8 * (w.size - 1 - i)));
+          }
+          int sh = 40 - f.off - f.w;
+          uint64_t m = ((1ull << f.w) - 1) << sh, want = v;
+          if (!bad) {
+            want = k == 0 || k == 4 ? v ^ m : k == 1 ? v & ~m : k == 2 ? v | m : (v & ~m) | (((uint64_t)s.r[3] << sh) & m);
+          }
+          uint64_t got = 0;
+          for (int i = 0; i < 5; i++) got = got << 8 | h.mem[f.a + (uint32_t)i];
+          if (got != want) {
+            printf("FAIL: %s: memory %010llx, expected %010llx\n", b, (unsigned long long)got, (unsigned long long)want);
+            fails++;
+          }
+          uint32_t fa = bad == 1 ? f.a : 0x2000;
+          if (bad ? !stop || stop->addr != fa : stop != nullptr) {
+            printf("FAIL: %s: faulting store at %x, expected %x\n", b, stop ? stop->addr : 0, bad ? fa : 0);
+            fails++;
+          }
+          if (stop) expect(r.store_after_pnr(*stop), false, b);
+        }
+      }
+    }
+  }
   printf("test_engine: %d failures\n", fails);
   return fails != 0;
 }

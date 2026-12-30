@@ -730,7 +730,7 @@ Flow select_flow(uint16_t cur_op, uint16_t sr, uint32_t pc, Mem &mem) {
     int v;
     if ((cur_op & 0x38) == 0) v = (o == 0 && w == 32) ? 4 : 0;
     else v = (w == 32 && (o & 7) == 0) ? 4 : n <= 4 ? (int)n - 1 : -1;
-    if (v >= 0) {
+    if (v >= 0 && XSEL_LEN[XSEL_INDEX[cur_op] * XSEL_NV + v]) {   // (none: BFCHG on 2-4 bytes, millicode)
       pick(XSEL_INDEX[cur_op] * XSEL_NV + v);
       f.xreg = G_D + ((e >> 12) & 7);
     }

@@ -13,14 +13,10 @@ executes only this micro-ISA. Guest instructions reach it two ways:
 - **PLA path.** Common 68k instructions are length-decoded in hardware and
   translated by PLAs directly into internal uops. Those uops never have an
   encoding; they use the same operations described here.
-- **Millicode path.** Everything else (complex addressing modes, MOVEM,
-  bitfields, BCD, exceptions, MMU and cache control, floating point) jumps to
-  millicode: ordinary micro-ISA code stored in hidden memory, written in a
-  C subset and compiled by our own compiler.
-
-Bring-up starts with *software decode*: a millicode interpreter fetches guest
-instruction bytes with guest-program-space loads and dispatches on the opword.
-The PLA path is then added for the instructions profiles say matter.
+- **Millicode path.** Everything else (bitfields, exceptions, MMU and cache
+  control, the rarer floating point) jumps to millicode: ordinary micro-ISA
+  code stored in hidden memory, written in assembly and in a C subset compiled
+  by our own compiler.
 
 ## Design principles
 
@@ -160,8 +156,11 @@ b.nu           fault
 2. **Faults before commits.** A guest-space access can fault, and a fault
    restarts the guest instruction from the beginning. Millicode therefore
    performs (or probes) every access that can fault before its first write to
-   guest state. The compiler checks this on its SSA form. PLA flows are short
-   enough to retire atomically.
+   guest state. `tools/prove_pnr.cc` checks this, routine by routine, and has
+   proved it for 23 of them so far. MOVEP does not meet it: it may store its
+   first bytes again after a fault. PLA flows are short enough to retire
+   atomically, or come to the same result when they run again. BFCHG would
+   not, so on a field of more than one byte it uses millicode.
 3. **No state across gexit.** x registers are dead after `gexit`. Millicode
    state that must persist lives in CSRs or hidden memory.
 4. **Interrupts only at guest boundaries.** Millicode runs to completion.
@@ -205,8 +204,9 @@ register fields; the spec lists which fields of an op are FP
 
 `model/fx80.hh` (q800sim's file) defines the arithmetic, and
 `model/uisa_machine.cc` `fpop` the NaN rules and the FPSR.
-`millicode/fpd.c` implements FPU-gen, FScc / FDBcc / FTRAPcc, FBcc, FSAVE and
-FRESTORE on them. The transcendentals, FMOD / FREM, FSINCOS and packed decimal
+Common FP instructions, FBcc included, are PLA flows of these ops;
+`millicode/fpd.c` implements the rest of FPU-gen, FScc / FDBcc / FTRAPcc, FSAVE
+and FRESTORE on them. The transcendentals, FMOD / FREM, FSINCOS and packed decimal
 trap to the operating system's software, as on a 68040 (vectors 11 and 55,
 FSAVE's frames for them). CSRs `fpcr fpsr fpiar` are the 68881's registers;
 `fpused` is the FSAVE frame state (null until the FPU is used; what a trap left
@@ -218,14 +218,12 @@ engine and the shadow leave coprocessor-1 instructions to the host.
 
 ## Open questions
 
-- Hidden memory base and size, and whether hot handlers live in on-chip RAM.
-- Whether the 68040 table walk is hardware (from the rv64core/superdupersparc
-  walker) or a millicode TLB refill using `probe` and a TLB-write operation
-  not yet defined here.
+- Hidden memory base and size. The core keeps its millicode in an on-chip ROM,
+  and no routine uses scratch storage yet.
 - The FP extension's majors 51-52 stay reserved. Exceptions the FPCR
   enables (vectors 48-54) are not taken yet.
 - Exact N and V results of the BCD ops, which the 68040 leaves undefined;
-  match the reference model (Previous) once co-simulation runs.
+  the values here are placeholders.
 - Whether 16-bit displacements in the PLA's uops need a matching millicode
   encoding (the M format has a 12-bit displacement).
 

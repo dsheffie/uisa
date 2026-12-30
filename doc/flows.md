@@ -4,21 +4,21 @@ Histogram `ns22_boot_desktop.hist`: 262750897 instructions.
 
 | Flow kind | % of instructions |
 |---|---|
-| pla | 95.54 |
+| pla | 95.55 |
 | sequencer | 2.22 |
-| millicode | 2.24 |
+| millicode | 2.23 |
 | unmapped | 0.00 |
 
 PLA and sequencer flows average **1.53 uops per 68k instruction** (MOVEM counted as 5 registers).
 
 | Uops | % of PLA instructions |
 |---|---|
-| 1 | 69.72 |
-| 2 | 16.40 |
+| 1 | 69.71 |
+| 2 | 16.41 |
 | 3 | 9.56 |
 | 4 | 1.91 |
 | 5 | 0.08 |
-| 6+ | 2.34 |
+| 6+ | 2.33 |
 
 ## Top forms
 

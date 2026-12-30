@@ -424,12 +424,25 @@ public:
           if (z3::eq(e, f)) { out.push_back(e); break; }
       x = out;
     };
+    // a page only one path has stored to: known writable on that path, like a probe's success
+    auto only = [](const State &x, const State &y, const z3::expr &on) {
+      std::vector<State::Probe> pr;
+      for (const z3::expr &e : x.wr_pages) {
+        bool both = false;
+        for (const z3::expr &f : y.wr_pages) both = both || z3::eq(e, f);
+        if (!both) pr.push_back({e, on, true});
+      }
+      return pr;
+    };
+    std::vector<State::Probe> one = only(a, b, c), two = only(b, a, !c);
     keep(a.rd_pages, b.rd_pages);
     keep(a.wr_pages, b.wr_pages);
     {   // probes of both paths: each one's success counts only on its own path
       std::vector<State::Probe> pr;
       for (const State::Probe &x : a.probes) pr.push_back({x.page, c && x.ok, x.write});
       for (const State::Probe &x : b.probes) pr.push_back({x.page, !c && x.ok, x.write});
+      pr.insert(pr.end(), one.begin(), one.end());
+      pr.insert(pr.end(), two.begin(), two.end());
       a.probes = pr;
     }
     a.pc = a.pc || b.pc;

@@ -2,7 +2,7 @@
 
 `ucc` compiles a small subset of C to uisa millicode assembly that
 `tools/uisa.py` assembles. It exists because millicode that is too large to
-write by hand (SoftFloat-style extended-precision FP first) still has to obey
+write by hand still has to obey
 the millicode rules: no memory stack, no spilling, a 4-deep hardware return
 stack, and register allocation across the whole program.
 
@@ -477,11 +477,8 @@ runs longer than 5 s natively or 500M ISS steps.
   shrink it, would let the loop pass settle them too.
 - **Scratch memory.** Explicit hidden-memory storage (`scratch_base`) for
   state larger than the register file; no syntax for it yet.
-- **The SoftFloat milestone.** 80-bit extended precision for the 68040 FPU is
-  the next real program; it will probably need arrays in scratch memory, and will show whether z3 allocation scales (bitfield.c: 150
-  values, well under a second).
-- **Faults before commits** is not checked yet (intro.md says the compiler
-  will check it on SSA).
+- **Faults before commits** is not checked by the compiler;
+  `tools/prove_pnr.cc` checks it on the assembled millicode.
 - Dead-flag selection of `.nf` forms, writing results straight into guest
   registers (`__wrg(D2, x + 1)` currently computes into an x register and
   moves), automatic inlining (only `inline` functions are inlined), calls
