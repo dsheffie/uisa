@@ -561,6 +561,12 @@ class Expander:
             ld = {1: "ld.8s", 2: "ld.16s"}.get(n, "ld.32")
             put(8 + k, pre + ["%s.gd %s, %s" % (ld, r, at(4 * i)) for i, r in enumerate(regs)] + m["cvt"][f] + [m["op_mem"]] + post)
             if "PC" not in src[0]:
+                if f == "D" and src[0] in ("(An)+", "-(An)"):
+                    # (6 uops: the stores step An themselves, 4 bytes each)
+                    st = ["st.32.post.gd {V}, 4(a%d)", "st.32.post.gd {W}, 4(a%d)"] if src[0] == "(An)+" else \
+                         ["st.32.pre.gd {W}, -4(a%d)", "st.32.pre.gd {V}, -4(a%d)"]
+                    put(k, m["out"][f] + ["fexc"] + [x % (op & 7) for x in st])
+                    continue
                 put(k, m["out"][f] + pre + ["st.%d.gd %s, %s" % (min(32, 8 * n), r, at(4 * i)) for i, r in enumerate(regs)] +
                     ["fexc"] + post)
         return out
