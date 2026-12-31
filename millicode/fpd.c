@@ -132,15 +132,6 @@ inline void fcond_bsun(u32 fpsr, u32 cc) {
 // ---------------------------------------------------------------------------
 // Effective addresses
 
-// the extension word at byte offset off of the instruction
-inline u32 extw(u32 e01, u32 e23, u32 off) {
-  if (off == 2) return e01 >> 16;
-  if (off == 4) return e01 & 0xffff;
-  if (off == 6) return e23 >> 16;
-  if (off == 8) return e23 & 0xffff;
-  return __ld_16u_gp(__rdg(GPC) + off);
-}
-
 // brief-format index (Xn.W/L * scale + d8) from the extension word at off
 inline u32 briefIndex(u32 e01, u32 e23, u32 off) {
   u32 ext = extw(e01, e23, off);
@@ -161,17 +152,6 @@ struct ea_t {
   u32 wb;
   u32 imm;
 };
-struct ea_res {
-  u32 addr;
-  u32 next_pc;
-};
-// ea.s (bitfield.c): here for the full-format index words
-extern ea_res ea_addr(u32 ea, u32 size, u32 ext_off)
-    asm("x20 x21 x22 -> x23 x4; reads x2 x3 x4; clobbers x16-x19 x24-x26; depth 3");
-// the same routine, for its address only
-extern u32 ea_only(u32 ea, u32 size, u32 ext_off)
-    asm("x20 x21 x22 -> x23; reads x2 x3; clobbers x4 x16-x19 x24-x26; depth 3");
-
 inline ea_t ea_calc(u32 mode, u32 reg, u32 size, u32 off, u32 e01, u32 e23, u32 pc) {
   ea_t e;
   e.len = off;
@@ -181,7 +161,7 @@ inline ea_t ea_calc(u32 mode, u32 reg, u32 size, u32 off, u32 e01, u32 e23, u32 
   u32 step = size;
   if (reg == 7 && size == 1) step = 2;
   if ((mode == 6 || (mode == 7 && reg == 3)) && (extw(e01, e23, off) & 0x100)) {
-    e.a = ea_only((mode << 3) | reg, size, off);
+    e.a = ea_addr((mode << 3) | reg, size, off, e01, e23, 0).addr;
     // the length, not from ea_addr's x4: the entry's x4 has no index word for FScc.  Base and
     // outer displacement: 2 a word, 3 a long
     u32 x = extw(e01, e23, off);
@@ -502,7 +482,7 @@ entry void fpd_gen(void) {
     rnpc = pc + 2;
     if (mode == 3) a = __rdg(A0 + reg);
     else {
-      ea_res r = ea_addr(op & 63, 4, 2);
+      ea_res r = ea_addr(op & 63, 4, 2, __ext01(), __ext23(), __next_pc());
       a = r.addr;
       rnpc = r.next_pc;
     }
@@ -837,7 +817,7 @@ entry void fpd_save(void) {
   u32 npc = pc + 2;
   if (mode == 4) a = __rdg(A0 + reg) - n;
   else {
-    ea_res e = ea_addr(op & 63, 4, 2);
+    ea_res e = ea_addr(op & 63, 4, 2, __ext01(), __ext23(), __next_pc());
     a = e.addr;
     npc = e.next_pc;
   }

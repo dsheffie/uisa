@@ -25,11 +25,12 @@ minutes; an installed z3 is not used. `-v` prints the size of the allocation
 problem, the move cost z3 reached, the greedy allocation's cost and the z3
 resource units used.
 
-Millicode written in C lives in `millicode/*.c`. When a `.c` file is listed in
-`millicode/dispatch.yaml`, `tools/gen_millicode.py` compiles it to
-`build/millicode/<name>.s` and assembles it with the hand-written sources.
-Labels must be unique across all sources (checked). `millicode/bitfield.c`
-(BFTST/BFEXTU/BFEXTS/BFFFO) is the first routine built this way.
+The millicode is written in C (`millicode/*.c`): `millicode/m68k.c` includes
+the other files, so the 68040's routines are one compilation unit, with
+registers allocated across every call. `tools/gen_millicode.py` compiles the
+sources listed in `millicode/dispatch.yaml` to `build/millicode/<name>.s` and
+assembles them; a `.s` listed there is assembled as it is. Labels must be
+unique across all sources (checked).
 
 ## Language
 
@@ -67,8 +68,13 @@ Labels must be unique across all sources (checked). `millicode/bitfield.c`
   most once; `#pragma once` is accepted and redundant). Diagnostics name the
   included file and its line.
 - `entry void name(void)` declares a millicode entry point: it is dispatched
-  to (never called), may use the entry-ABI intrinsics, cannot return, and
-  every path must end in a no-return intrinsic (`__gexit`, `__gfault`, ...).
+  to, may use the entry-ABI intrinsics, cannot return, and every path must
+  end in a no-return intrinsic (`__gexit`, `__gfault`, ...) or in a call to
+  another entry function. Such a call is a jump, not a call: its arguments
+  (at most four, though the declaration is `(void)`) become the entry-ABI
+  values `__opword()`, `__ext01()`, ... that the routine reads.
+- `__u()` is 1 if the millicode predicate `u` is set (the result of a
+  `__probe_*_us_*` / `_ua_*`), else 0.
 - `extern T name(params) asm("ARGS -> RESULTS; reads R...; clobbers R...;
   depth N");` declares a hand-written routine in `millicode/*.s` and its
   register contract, so C millicode can call shared assembly helpers. ARGS
@@ -80,8 +86,7 @@ Labels must be unique across all sources (checked). `millicode/bitfield.c`
   the return-stack entries it uses, its own call included (default 1). The
   argument, result and clobbered registers are all treated as written by the
   call: nothing live across it is allocated to them, and a fixed register
-  (an entry-ABI value) still needed after the call is an error. Example
-  (`millicode/bitfield.c`):
+  (an entry-ABI value) still needed after the call is an error. Example:
   `extern ea_res ea_addr(u32 ea, u32 size, u32 ext_off) asm("x20 x21 x22 ->
   x23 x4; reads x2 x3 x4; clobbers x16-x19 x24-x26; depth 3");`
 - Not in the millicode language: pointers, arrays, unions, floats, globals

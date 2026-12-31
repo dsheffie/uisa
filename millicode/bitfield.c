@@ -1,23 +1,8 @@
 // BFTST / BFEXTU / BFEXTS / BFFFO <ea>{offset:width}[,Dn]
 //
-// Compiled by ucc (compiler/). The memory address comes from the shared
-// hand-written ea_addr (millicode/ea.s), which handles brief and
-// full-format index words and corrects the next-instruction address for
-// the latter. The field is read with at most two loads sized to the bytes
+// The field is read with at most two loads sized to the bytes
 // it touches (1-5, as the 68040 reads them) and extracted with the uisa
 // bitfield instructions.
-
-struct ea_res {
-  u32 addr;
-  u32 next_pc;
-};
-
-// ea.s: x20 = EA field, x21 = operand size, x22 = offset of the EA's first
-// extension word -> x23 = address; x4 = the next instruction's address
-// (corrected for full-format index words). Reads the extension words in
-// x2/x3; nests three calls deep.
-extern ea_res ea_addr(u32 ea, u32 size, u32 ext_off)
-    asm("x20 x21 x22 -> x23 x4; reads x2 x3 x4; clobbers x16-x19 x24-x26; depth 3");
 
 entry void bitfield(void) {
   u32 op = __opword();
@@ -34,7 +19,7 @@ entry void bitfield(void) {
     desc = (offset & 31) | (wfield << 5);
     npc = __next_pc();
   } else {
-    ea_res r = ea_addr(op & 0x3f, 1, 4);
+    ea_res r = ea_addr(op & 0x3f, 1, 4, __ext01(), __ext23(), __next_pc());
     npc = r.next_pc;
     u32 a = r.addr + ((s32)offset >> 3);
     u32 bit = offset & 7;

@@ -1512,7 +1512,7 @@ EV CallExpr::gen(CG &cg) {
     return EV{Operand::cst(0), Type::s32()};
   }
   FnDecl *callee = it->second;
-  if (callee->entry) error(line, "entry function '%s' cannot be called", name.c_str());
+  if (callee->entry) return genJump(cg, callee);
   if (callee->proto) {
     error(line, "'%s' is declared but never defined", name.c_str());
     return zeroOf(callee->ret);
@@ -1576,6 +1576,24 @@ EV CallExpr::gen(CG &cg) {
   }
   size_t k = 0;
   return evFromWords(callee->ret, res, k);
+}
+
+// A call to an entry function: a jump, since an entry function never returns.
+// The arguments are the entry-ABI values it reads (__opword() = x1 first).
+EV CallExpr::genJump(CG &cg, FnDecl *callee) {
+  if (args.size() > 4) error(line, "'%s' is an entry function: at most 4 arguments (__opword() .. __next_pc())", name.c_str());
+  Instr *c = new Instr(Op::Call);
+  c->callee = callee->fn;
+  for (auto &x : args) {
+    EV v = x->gen(cg);
+    cg.line = line;
+    evWords(convert(cg, v, Type::u32()), c->a);
+  }
+  if (g_errors) c->a.resize(std::min(c->a.size(), (size_t)4));
+  cg.emit(c);
+  cg.emit(new Instr(Op::Stop));
+  cg.endWithDeadBlock();
+  return EV{Operand(), Type::voidType()};
 }
 
 // An inline call: the callee's body is generated here, with its parameters

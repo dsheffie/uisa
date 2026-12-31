@@ -132,8 +132,9 @@ std::string R(const Operand &o);
 std::string R(Reg *r);
 std::string blockLabel(BasicBlock *b);
 // One non-terminator instruction (Call is millicode's `call`; program mode
-// lowers its own calls). `next` is the following instruction (CallRes).
-void emitInstr(Emitter &E, Instr *i, Instr *next);
+// lowers its own calls). `next` is the following instruction (CallRes);
+// `into`: the register to write instead of the result's.
+void emitInstr(Emitter &E, Instr *i, Instr *next, const char *into = nullptr);
 // Give every edge into a block with phis from a block with several
 // successors a block of its own.
 void splitCriticalEdges(Function *f);

@@ -19,8 +19,9 @@ import uisa  # noqa: E402
 
 VERBOSE = "-v" in sys.argv
 spec = uisa.load()
-d = gen_millicode.load_dispatch()
-TEXTS = [(src, gen_millicode.source_text(src)) for src in d["sources"]]
+ASM = os.path.join(HERE, "millicode_asm")   # hand-written routines to seed errors in
+d = gen_millicode.load_dispatch(ASM)
+TEXTS = [(src, gen_millicode.source_text(src, ASM, os.path.join(HERE, "..", "build", "millicode_asm"))) for src in d["sources"]]
 ALLOW = check_millicode.load_allow(os.path.join(HERE, "..", "millicode"))
 failures = 0
 
@@ -60,7 +61,7 @@ def case(name, edits, want=(), allow=None, clean=False):
             print("    (no errors)")
 
 
-case("the real millicode is clean", [], clean=True)
+case("the unedited millicode is clean", [], clean=True)
 
 case("register definition deleted (mull: Dh index x9)",
      [("integer.s", "        andi    x9, x10, 7              ; Dh\n", "")],

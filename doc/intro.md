@@ -15,7 +15,7 @@ executes only this micro-ISA. Guest instructions reach it two ways:
   encoding; they use the same operations described here.
 - **Millicode path.** Everything else (bitfields, exceptions, MMU and cache
   control, the rarer floating point) jumps to millicode: ordinary micro-ISA
-  code stored in hidden memory, written in assembly and in a C subset compiled
+  code stored in hidden memory, written in a C subset compiled
   by our own compiler.
 
 ## Design principles

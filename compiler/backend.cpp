@@ -91,6 +91,19 @@ static void forwardGuestReads(Function *f) {
   }
 }
 
+// Whether d reads a guest register that is unchanged at i, later in block b:
+// i can then read it itself.
+static bool guestHeld(BasicBlock *b, Instr *d, Instr *i) {
+  if (!isGuestPhys(d->a[0])) return false;
+  auto it = std::find(b->ins.begin(), b->ins.end(), d);
+  if (it == b->ins.end()) return false;
+  for (++it; it != b->ins.end(); ++it) {
+    if (*it == i) return true;
+    if (writesGuestRegs(*it) && ((*it)->op != Op::PWrite || (*it)->phys == d->a[0].phys)) return false;
+  }
+  return false;
+}
+
 void legalize(Function *f) {
   forwardGuestReads(f);
   for (BasicBlock *b : f->blocks) {
@@ -242,7 +255,8 @@ void legalize(Function *f) {
               } else if (a[k].isReg() && a[k].r->def && a[k].r->def->op == Op::Add) {
                 Instr *d = a[k].r->def;
                 if (d->a[1].isImm() && fits(d->a[1].imm, dlo, dhi) &&
-                    (d->a[0].isReg() || (d->a[0].k == Operand::Phys && d->a[0].phys == 0))) {
+                    (d->a[0].isReg() || (d->a[0].k == Operand::Phys && d->a[0].phys == 0) ||
+                     guestHeld(b, d, i))) {
                   i->disp = d->a[1].imm;
                   a[k] = d->a[0];
                 }
@@ -545,9 +559,9 @@ std::string R(Reg *r) { return "x" + std::to_string(r->color); }
 
 std::string blockLabel(BasicBlock *b) { return b->fn->name + "__" + std::to_string(b->id); }
 
-void emitInstr(Emitter &E, Instr *i, Instr *next) {
+void emitInstr(Emitter &E, Instr *i, Instr *next, const char *into) {
   auto &a = i->a;
-  std::string d = i->dst ? R(i->dst) : "";
+  std::string d = into ? into : i->dst ? R(i->dst) : "";
   auto ri = [&](const char *rr, const char *ii) {   // reg-reg or reg-imm form
     if (a[1].isImm()) E.text(std::string(ii) + " " + d + ", " + R(a[0]) + ", " + std::to_string(a[1].imm));
     else E.text(std::string(rr) + " " + d + ", " + R(a[0]) + ", " + R(a[1]));
@@ -637,6 +651,12 @@ void emitInstr(Emitter &E, Instr *i, Instr *next) {
     }
     case Op::Call: {
       std::vector<std::pair<std::string, std::string>> moves;
+      if (i->callee->isEntry) {   // a jump (CallExpr::genJump)
+        for (size_t k = 0; k < a.size(); k++) moves.push_back({"x" + std::to_string(k + 1), R(a[k])});
+        E.parallelCopy(moves);
+        E.text("jal x0, " + i->callee->name);
+        break;
+      }
       for (size_t k = 0; k < a.size(); k++) moves.push_back({R(i->callee->params[k]), R(a[k])});
       E.parallelCopy(moves);
       E.text("call " + i->callee->name);
@@ -719,6 +739,21 @@ static const std::set<int> &writtenRegs(Function *f) {
   return w;
 }
 
+// Whether i can compute straight into a guest register: one instruction, an
+// integer ALU op or a CSR read.
+static bool canWriteGuest(Instr *i) {
+  switch (i->op) {
+    case Op::Add: case Op::Sub: case Op::And: case Op::Or: case Op::Xor:
+    case Op::Shl: case Op::Shr: case Op::Sar:
+    case Op::Sext8: case Op::Sext16: case Op::Zext8: case Op::Zext16:
+      return true;
+    case Op::Intrin:
+      return !strcmp(i->in->name, "__csrr");
+    default:
+      return false;
+  }
+}
+
 static void emitFunction(Function *f, FILE *out) {
   splitCriticalEdges(f);
   FnLive live;
@@ -726,6 +761,11 @@ static void emitFunction(Function *f, FILE *out) {
   // each block's body, including the phi copies on its (unique, after edge
   // splitting) outgoing edge
   std::map<BasicBlock *, std::vector<AsmLine>, BySeq> body;
+  std::map<Reg *, int, BySeq> uses;
+  for (BasicBlock *b : f->blocks)
+    for (Instr *i : b->ins)
+      for (auto &o : i->a)
+        if (o.isReg()) uses[o.r]++;
   int line = f->line;
   for (BasicBlock *b : f->blocks) {
     Emitter B;
@@ -734,7 +774,15 @@ static void emitFunction(Function *f, FILE *out) {
       Instr *i = b->ins[k];
       if (i->line) B.curLine = i->line;
       if (i->isTerm()) break;
-      emitInstr(B, i, k + 1 < b->ins.size() ? b->ins[k + 1] : nullptr);
+      Instr *next = k + 1 < b->ins.size() ? b->ins[k + 1] : nullptr;
+      // a value only written to a guest register: computed there
+      if (next && next->op == Op::PWrite && i->dst && next->a[0].isReg() && next->a[0].r == i->dst &&
+          uses[i->dst] == 1 && canWriteGuest(i)) {
+        emitInstr(B, i, nullptr, regName(next->phys));
+        k++;
+        continue;
+      }
+      emitInstr(B, i, next);
     }
     if (b->succs.size() == 1) {
       BasicBlock *s = b->succs[0];
@@ -799,9 +847,11 @@ static bool endsControl(const std::string &text) {
     for (const IntrinsicDesc &d : spec::INTRINSICS)
       if (d.noreturn) stops.insert(std::string(d.asmfmt).substr(0, std::string(d.asmfmt).find(' ')));
   }
-  if (text.compare(0, 7, "jalr x0") == 0) return true;
+  if (text.compare(0, 7, "jalr x0") == 0 || text.compare(0, 7, "jal x0,") == 0) return true;
   return stops.count(text.substr(0, text.find(' '))) > 0;
 }
+// (__u() is several instructions in one line)
+static int lineBytes(const AsmLine &l) { return 4 * (1 + (int)std::count(l.text.begin(), l.text.end(), '\n')); }
 static bool sameLine(const AsmLine &a, const AsmLine &b) {
   return a.kind == b.kind && a.text == b.text && a.cond == b.cond && a.rs1 == b.rs1 && a.rs2 == b.rs2 &&
          a.target == b.target;
@@ -1020,7 +1070,7 @@ void emitLayout(Function *f, std::map<BasicBlock *, std::vector<AsmLine>, BySeq>
     int pc = 0;
     for (auto &l : L) {
       if (l.kind == AsmLine::Label) addr[l.text] = pc;
-      else pc += 4;
+      else pc += lineBytes(l);
     }
     pc = 0;
     for (size_t k = 0; k < L.size(); k++) {
@@ -1042,7 +1092,7 @@ void emitLayout(Function *f, std::map<BasicBlock *, std::vector<AsmLine>, BySeq>
       }
       if (l.kind == AsmLine::Jump && !fits(addr.at(l.target) - pc, JAL_LO, JAL_HI))
         fatal(l.line, "jump in '%s' out of jal range", f->name.c_str());
-      pc += 4;
+      pc += lineBytes(l);
     }
   }
 

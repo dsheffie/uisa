@@ -276,6 +276,7 @@ class CallExpr : public Expr {
  private:
   EV genIntrinsic(CG &cg, const IntrinsicDesc *d);
   EV genInline(CG &cg, class FnDecl *callee);
+  EV genJump(CG &cg, class FnDecl *callee);
 };
 
 class Stmt : public Node {

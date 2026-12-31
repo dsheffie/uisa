@@ -1,7 +1,7 @@
 # Which millicode routine handles each 68k operation that spec/flows.yaml
 # sends to millicode (keys are flows.yaml's millicode op names).
 # Operations without an entry still run natively in the shadow model.
-sources: [system.s, ea.s, integer.s, exception.s, bfwrite.s, divide.s, mmu.s, uncached.s, movep.s, chkpack.s, bitfield.c, fpd.c]   # .c: compiled by ucc (compiler/)
+sources: [m68k.c]   # compiled by ucc (compiler/); a .s is assembled as it is
 base: 0x0
 # Labels for the spec's entry points (spec/uisa.yaml entry_points).
 entries:
