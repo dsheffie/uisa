@@ -223,7 +223,7 @@ class Spec:
                 fixed = {"op": self.majors[op["major"]], "sp": sp["code"]}
                 if "rsv" in fmt.fields:
                     fixed["rsv"] = 0
-                for k in ("sz", "lk", "ul", "dir"):
+                for k in ("sz", "lk", "ul", "dir", "fz"):
                     if k in op:
                         if k not in fmt.fields:
                             raise SpecError("mem op %s: field %s not in format %s" % (op["name"], k, fmt.name))
@@ -245,7 +245,7 @@ class Spec:
                              signed=op.get("signed", False), locked=op.get("locked"),
                              space=sp["name"], desc=op.get("desc", ""), sem=None, writeback=wb,
                              cti=None, serialize=op.get("locked") is not None or cas or mov16, tied=bool(wb),
-                             reads_rd=cas,
+                             reads_rd=cas or op.get("merge", False),
                              imm_signed=True, imm_max=None, reads_flags=rf, writes_flags=wf,
                              conditional="u" in rf and op["kind"] in ("load", "store"), umode=umode,
                              flags_on="nzvc" in wf,

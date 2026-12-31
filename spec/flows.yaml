@@ -27,6 +27,7 @@
 #   {EA}  a register holding the effective address (computed into a temp if needed)
 #   {base}/{disp}  the effective address as base register + displacement
 #   {cc}  condition (from the opword)        {disp_br} branch target, relative to the instruction
+#   {ncc} the opposite condition
 #   {len} instruction length in bytes        {T}   scratch temp
 #
 # Template keys, most specific first: [imm_]<dst>[32], where <dst> is reg (Dn),
@@ -193,19 +194,17 @@ ops:
   # decrement and the branch waits on one uop, not on the decrement's chain
   DBF:
     dst: rmw
-    any: ["zext16 {T}, {D}", "subi.16.nf {D}, 1", "gbnz {T}, {disp_br}"]
+    any: ["gdb.f {D}, {disp_br}"]
   # DBcc: when cc holds, Dn is unchanged and the instruction falls through;
-  # otherwise Dn.W -= 1 and it branches unless the old count was 0. Both
-  # choices are made with sel on cc, so the only branch is the guest branch.
+  # otherwise Dn.W -= 1 and it branches unless the old count was 0
   DBcc:
     dst: rmw
-    any: ["zext16 x28, {D}", "addi {T}, {D}, -1", "sel.{cc} {T}, {D}, {T}", "mrg16 {D}, {D}, {T}",
-          "sel.{cc} x28, x0, x28", "gbnz x28, {disp_br}"]
+    any: ["gdb.{cc} {D}, {disp_br}"]
   RTS: {any: ["ld.32.gd {T}, 0(a7)", "addi a7, a7, 4", "gjr {T}, 0"]}
   # RTD #d16: RTS that then frees d16 bytes of arguments (the callee pops:
   # Pascal / the Mac Toolbox).  SP <- SP + 4 + d16; the return is predicted
   # from the RAS like RTS's (the gjr's target is loaded from a7)
-  RTD: {any: ["ld.32.gd {T}, 0(a7)", "addi a7, a7, 4", "addi a7, a7, {imm}", "gjr {T}, 0"]}
+  RTD: {any: ["ld.32.gd {T}, 0(a7)", "addi a7, a7, {imm}+4", "gjr {T}, 0"]}
   # RTR: CCR <- (SP).W (X N Z V C from its low byte; the system byte is
   # ignored, so RTR is unprivileged), then PC <- 2(SP).L, SP <- SP + 6. Both
   # loads come before a7 changes, so a fault in either restarts cleanly; the
@@ -220,8 +219,11 @@ ops:
     a7base: ["addi {T}, a7, {disp}", "gpushr a7, {len}", "gjr {T}, 0"]
   JMP: {src: addr, any: ["gjr {base}, {disp}"]}
   LINK: {any: ["st.32.pre.gd {A}, -4(a7)", "add {A}, a7, x0", "addi a7, a7, {imm}"]}
-  # SP <- An + 4, then An <- (old An): for UNLK A7 the load is the last write
-  UNLK: {any: ["add a7, {A}, x0", "addi a7, a7, 4", "ld.32.gd {A}, -4(a7)"]}
+  # SP <- An + 4, then An <- (old An), which a front end can fold into the
+  # load; UNLK A7 only loads A7 (the load is the last write)
+  UNLK:
+    any: ["addi a7, {A}, 4", "ld.32.gd {A}, -4(a7)"]
+    a7reg: ["ld.32.gd a7, 0(a7)"]
   NOP: {any: ["addi x0, x0, 0"]}
   # Encodings that raise an exception at decode are one fault uop, raised as
   # the instruction (format 0, the stacked PC the instruction's). ILLEGAL is
@@ -389,15 +391,16 @@ sr:
 # substitutes {Dl} (bits 14:12) and {Dh} (bits 2:0). The 32-bit forms are one
 # guest multiply (V on overflow). The 64-bit forms compute both halves into
 # temps, then set N from the high half and Z from all 64 bits by testing
-# hi | (lo != 0) (V = C = 0, X kept), and write Dl then Dh, so Dh wins when
-# they are the same register, as in millicode.
+# hi | (lo != 0) (V = C = 0, X kept). The low half goes straight to Dl (its
+# last read) and Dh is written last, so Dh wins when they are the same
+# register, as in millicode.
 mull:
   u32: ["mulu.32 {Dl}, {Dl}, {S}"]
   s32: ["muls.32 {Dl}, {Dl}, {S}"]
-  u64: ["mul x29, {Dl}, {S}", "mulhu x31, {Dl}, {S}", "sltu x27, x0, x29", "or x27, x31, x27", "mov.32 x0, x27",
-        "add {Dl}, x29, x0", "add {Dh}, x31, x0"]
-  s64: ["mul x29, {Dl}, {S}", "mulh x31, {Dl}, {S}", "sltu x27, x0, x29", "or x27, x31, x27", "mov.32 x0, x27",
-        "add {Dl}, x29, x0", "add {Dh}, x31, x0"]
+  u64: ["mulhu x31, {Dl}, {S}", "mul {Dl}, {Dl}, {S}", "sltu x27, x0, {Dl}", "or.32 x0, x31, x27",
+        "add {Dh}, x31, x0"]
+  s64: ["mulh x31, {Dl}, {S}", "mul {Dl}, {Dl}, {S}", "sltu x27, x0, {Dl}", "or.32 x0, x31, x27",
+        "add {Dh}, x31, x0"]
 
 # DIVU.L / DIVS.L <ea>,Dq and <ea>,Dr:Dq with a 32-bit dividend (extension
 # bit 10 clear; the 64-bit dividend stays in millicode). The front end picks
@@ -406,14 +409,15 @@ mull:
 # leave its destination alone and flag the zero-divide trap, taken once the
 # instruction retires (so an (An)+ or -(An) update stands); DIVS.L overflow
 # (0x80000000 / -1) leaves it alone with V set. The base remainder ops do not
-# know either case, so Dr is selected branch-free: it keeps its old value when
+# know either case (and run first: the guest divide overwrites Dq, and maybe
+# {S}), so Dr is selected branch-free: it keeps its old value when
 # k = 0, where k is the divisor, or (signed) zero on overflow too.
 divl:
-  u32: ["add x29, {Dq}, x0", "divu.32 x29, {S}", "remu x31, {Dq}, {S}", "czeqz x31, x31, {S}",
-        "cznez x27, {Dr}, {S}", "or {Dr}, x31, x27", "add {Dq}, x29, x0"]
-  s32: ["add x29, {Dq}, x0", "divs.32 x29, {S}", "rem x31, {Dq}, {S}", "addi x27, {S}, 1",
+  u32: ["remu x31, {Dq}, {S}", "czeqz x31, x31, {S}", "cznez x27, {Dr}, {S}", "divu.32 {Dq}, {S}",
+        "or {Dr}, x31, x27"]
+  s32: ["rem x31, {Dq}, {S}", "addi x27, {S}, 1",
         "xori x30, {Dq}, -0x80000000", "or x27, x27, x30", "czeqz x27, {S}, x27", "czeqz x31, x31, x27",
-        "cznez x27, {Dr}, x27", "or {Dr}, x31, x27", "add {Dq}, x29, x0"]
+        "cznez x27, {Dr}, x27", "divs.32 {Dq}, {S}", "or {Dr}, x31, x27"]
   u32q: ["divu.32 {Dq}, {S}"]
   s32q: ["divs.32 {Dq}, {S}"]
 

@@ -54,15 +54,15 @@ def test_u(spec):
         for lk in range(8):
             v = spec.match((54 << 26) | (sp << 12) | (lk << 9) | 7)
             expect((v is None) == (lk >= 5), "ld.c lk=%d" % lk)
-        for sz in range(4):
+        for sz in range(3):
             for ul in range(2):
                 v = spec.match((53 << 26) | (sp << 12) | (sz << 10) | (ul << 9) | 7)
-                expect((v is None) == (sz == 3), "st.c sz=%d ul=%d" % (sz, ul))
-                if v is not None:
-                    expect(v.mnemonic.startswith("stu.c." if ul else "st.c.") and v.bytes == (1, 2, 4)[sz],
-                           "st.c sz=%d ul=%d is %s" % (sz, ul, v.mnemonic))
-    for major in range(51, 53):
-        expect(all(spec.match((major << 26) | x) is None for x in (0, 0x3ffffff)), "major %d stays reserved (FP)" % major)
+                expect(v is not None and v.mnemonic.startswith("stu.c." if ul else "st.c.") and v.bytes == (1, 2, 4)[sz],
+                       "st.c sz=%d ul=%d is %s" % (sz, ul, v and v.mnemonic))
+        for fz in range(4):   # (sz 3: st.N.f, bits 9:8 its size)
+            v = spec.match((53 << 26) | (sp << 12) | (3 << 10) | (fz << 8) | 7)
+            expect(v is None if fz == 3 else v is not None and v.mnemonic.startswith("st.%d.f." % (8 << fz)), "st.f fz=%d" % fz)
+    expect(all(spec.match((52 << 26) | x) is None for x in (0, 0x3ffffff)), "major 52 stays reserved (FP)")
     # major 48 is FP: its register fields name FP registers where the op says so
     fpenc = {
         "fadd.r f8, f9, f10":   (48 << 26) | (8 << 20) | (9 << 14) | (10 << 8) | 0,

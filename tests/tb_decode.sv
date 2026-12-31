@@ -47,19 +47,22 @@ module tb_decode;
       end
     end
     if (uisa_attrs(UISA_ILLEGAL).valid) fails++;
-    if (uisa_decode(32'hcc000000).op != UISA_ILLEGAL) fails++;  // major 51: reserved for FP
+    if (uisa_decode(32'hd0000000).op != UISA_ILLEGAL) fails++;  // major 52: reserved for FP
     begin
       uisa_dec_t f;
-      f = uisa_decode({6'd39, 6'd32, 6'd40, 2'd1, 12'd4});           // ld.32.f.gd d0, 4(a0)
+      f = uisa_decode({6'd39, 6'd32, 6'd40, 2'd1, 3'd4, 9'd4});     // ld.32.f.gd d0, 4(a0)
       if (f.op != UISA_LD_32_F_GD || !f.is_load || !f.writes_nzvc || f.writes_x || f.reads_nzvc ||
-          f.mem_bytes != 5'd4 || f.load_signed) fails++;
+          f.mem_bytes != 5'd4 || f.load_signed || f.reads_rd) fails++;
+      f = uisa_decode({6'd39, 6'd32, 6'd40, 2'd1, 3'd5, 9'd4});     // ld.8.f.gd d0, 4(a0)
+      if (f.op != UISA_LD_8_F_GD || !f.is_load || !f.writes_nzvc || !f.reads_rd || f.mem_bytes != 5'd1) fails++;
+      if (uisa_decode({6'd39, 12'd0, 2'd1, 3'd7, 9'd0}).op != UISA_ILLEGAL) fails++;   // ld.N.f lk=7
     end
     // the millicode predicate u: reserved um / lk / sz values, and the u bits
     if (uisa_decode({6'd36, 12'd0, 2'd1, 2'd3, 10'd0}).op != UISA_ILLEGAL) fails++;   // probe.r um=3
     if (uisa_decode({6'd37, 12'd0, 2'd2, 2'd3, 10'd0}).op != UISA_ILLEGAL) fails++;   // probe.w um=3
     if (uisa_decode({6'd54, 12'd0, 2'd1, 3'd5, 9'd0}).op != UISA_ILLEGAL) fails++;   // ld.c lk=5
     if (uisa_decode({6'd54, 12'd0, 2'd1, 3'd7, 9'd0}).op != UISA_ILLEGAL) fails++;   // ld.c lk=7
-    if (uisa_decode({6'd53, 12'd0, 2'd1, 2'd3, 1'd1, 9'd0}).op != UISA_ILLEGAL) fails++;   // st.c sz=3
+    if (uisa_decode({6'd53, 12'd0, 2'd1, 2'd3, 2'd3, 8'd0}).op != UISA_ILLEGAL) fails++;   // st.f fz=3
     begin
       uisa_dec_t p, a, l, s, b, e;
       p = uisa_decode({6'd36, 6'd5, 6'd10, 2'd1, 2'd1, 10'd0});        // probe.r.us.gd

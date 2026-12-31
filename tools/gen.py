@@ -468,7 +468,7 @@ def gen_vectors(spec, seed=1):
             if name in v.fixed or name == "rsv":
                 continue
             if name in ("rd", "rs1", "rs2"):
-                vals[name] = rnd.choice(regs)
+                vals[name] = rnd.choice([x for x in regs if x < 1 << f.width])
             elif name == "imm":
                 signed, scale = spec.imm_info(v)
                 lo, hi = ((-(1 << (f.width - 1)), (1 << (f.width - 1)) - 1) if signed else (0, (1 << f.width) - 1))

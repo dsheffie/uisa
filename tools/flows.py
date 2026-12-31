@@ -236,6 +236,7 @@ class Expander:
         b["{q}"] = str(q)
         if key in ("Bcc", "DBF") or op >> 12 == 5:
             b["{cc}"] = CC_NAMES[(op >> 8) & 15]
+            b["{ncc}"] = CC_NAMES[(op >> 8) & 15 ^ 1]
         if op >> 12 == 6:
             d = op & 0xFF
             b["{disp_br}"] = "{br.W@2}" if d == 0 else "{br.L@2}" if d == 0xFF else str(2 + sext8(d))
@@ -316,6 +317,8 @@ class Expander:
         if b.get("{base}") == "a7" and "a7base" in tmpl:
             # the address is A7 itself, which the template moves before using it
             cands.insert(0, "a7base")
+        if b.get("{A}") == "a7" and "a7reg" in tmpl:
+            cands.insert(0, "a7reg")
         body = next((tmpl[c] for c in cands if c in tmpl), None)
         if body is None:
             return Flow("unmapped", note="%s: no template for %s" % (key, "/".join(cands)))
@@ -607,7 +610,7 @@ class Expander:
         T is written by the previous uop and only feeds `add R, T, x0`, the
         producer writes R directly.
         """
-        uops = [re.sub(r"^addi (\S+), (\S+), 0$", r"add \1, \2, x0", u) for u in uops]
+        uops = cls.pop_load([re.sub(r"^addi (\S+), (\S+), 0$", r"add \1, \2, x0", u) for u in uops])
         out = []
         for k, u in enumerate(uops):
             m = re.match(r"add (\S+), (\S+), x0$", u)
@@ -617,42 +620,100 @@ class Expander:
                 out[-1] = out[-1].replace(" %s," % m.group(2), " %s," % m.group(1), 1)
                 continue
             out.append(u)
-        return cls.flag_load(out)
+        return cls.flag_store(cls.flag_load(out))
+
+    @staticmethod
+    def pop_load(uops):
+        """MOVEA (An)+,An and MOVEA.W: the load writes the register itself.
+
+        `ld.N T, 0(B)` [`addi B, B, k`] then `add R, T, x0` (or `sext16 R, T`
+        of a word) is `ld.N R` (`ld.16s R`) [`addi`]; with R = B the loaded
+        value replaces the update, which goes.
+        """
+        out = list(uops)
+        for k in range(1, len(out)):
+            m = re.match(r"(?:add (\S+), (x\d+), x0|sext16 (\S+), (x\d+))$", out[k])
+            R, T = (m.group(1) or m.group(3), m.group(2) or m.group(4)) if m else (None, "x0")
+            if T == "x0" or R[0] != "a" or any(re.search(r"\b%s\b" % T, x) for x in out[k + 1:]):
+                continue
+            u = re.match(r"addi (a\d), \1, ", out[k - 1])
+            j = k - 2 if u else k - 1
+            lm = re.match(r"ld\.(16u|32)\.(\w+) %s, (.*)$" % T, out[j]) if j >= 0 else None
+            if not lm or (lm.group(1) == "16u") != bool(m.group(3)):
+                continue
+            out[j] = "ld.%s.%s %s, %s" % ("16s" if m.group(3) else "32", lm.group(2), R, lm.group(3))
+            del out[k]
+            if u and u.group(1) == R:
+                del out[k - 1]
+            break
+        return out
+
+    @classmethod
+    def flag_store(cls, uops):
+        """Fold MOVE's flag-setting copy into the store behind it (st.N.f).
+
+        `mov.32 x0, V` (`mov.Nz x0, V`) ... `st.N V, ...` becomes `st.N.f V,
+        ...` when only flagless base ops that leave V alone lie between.  The
+        writeback stores have no flag form: they become the store and its
+        `addi`, which the core folds again (docs/FE68K.md S7) -- but not a
+        push of the base itself (MOVE.L A7,-(A7)), whose data is the old base.
+        """
+        out = list(uops)
+        k = 0
+        while k < len(out):
+            m = re.match(r"mov\.(8|16|32)(z?) x0, (\S+)$", out[k])
+            w = "8|16|32" if m and m.group(3) == "x0" else m and m.group(1)   # (CLR: x0 at any size)
+            j = k + 1
+            while m and j < len(out) and cls.FLAGLESS.match(out[j]) and out[j].split()[1] != m.group(3) + ",":
+                j += 1
+            sm = re.match(r"st\.(%s)(\.pre|\.post)?\.(gd|gp|ga|h) %s, (.*)\((\S+)\)$" % (w, re.escape(m.group(3))),
+                          out[j]) if m and j < len(out) else None
+            if not sm or (sm.group(2) == ".pre" and sm.group(5) == m.group(3)):
+                k += 1
+                continue
+            st = "st.%s.f.%s %s, %%s(%s)" % (sm.group(1), sm.group(3), m.group(3), sm.group(5))
+            up = "addi %s, %s, %s" % (sm.group(5), sm.group(5), sm.group(4))
+            out[j:j + 1] = [up, st % "0"] if sm.group(2) == ".pre" else [st % "0", up] if sm.group(2) else [st % sm.group(4)]
+            del out[k]
+        return out
 
     # uops that neither write nor read the flags, which a fold may cross
     FLAGLESS = re.compile(r"(addi|add|sh[123]add|sext16|zext16|gpcaddi) ")
 
     @classmethod
     def flag_load(cls, uops):
-        """Fold MOVE.L's flag-setting copy into its load (ld.32.f).
+        """Fold MOVE's flag-setting copy into its load (ld.N.f).
 
         `ld.32.<sp> T, ...` ... `mov.32 R, T` (flags: N, Z of T; V, C cleared)
         becomes `ld.32.f.<sp> ...` when only flagless base ops lie between:
-        with R = x0 (a memory destination, TST.L) the load keeps T; with R a
+        with R = x0 (a memory destination, TST) the load keeps T; with R a
         register that nothing between touches, and T unused after the mov,
-        the load writes R directly.
+        the load writes R directly.  The byte and word forms are the same:
+        `mov.N R, T` writes R's low bits (ld.N.f), and with R = x0, as
+        `mov.Nz x0, T`, only the flags (ld.Nu.f).
         """
         out = list(uops)
         k = 0
         while k < len(out):
-            m = re.match(r"mov\.32 (\S+), (x\d+)$", out[k])
-            if not m or m.group(2) == "x0":
+            m = re.match(r"mov\.(8|16|32)(z?) (\S+), (x\d+)$", out[k])
+            if not m or m.group(4) == "x0" or (m.group(2) and m.group(3) != "x0"):
                 k += 1
                 continue
-            R, T = m.group(1), m.group(2)
+            N, R, T = m.group(1), m.group(3), m.group(4)
+            U = N if N == "32" else N + "u"
             j = k - 1
             while j >= 0 and cls.FLAGLESS.match(out[j]) and out[j].split()[1] != T + ",":
                 j -= 1
-            lm = re.match(r"ld\.32\.(gd|gp|ga|h) %s, (.*)$" % re.escape(T), out[j]) if j >= 0 else None
+            lm = re.match(r"ld\.%s\.(gd|gp|ga|h) %s, (.*)$" % (U, re.escape(T)), out[j]) if j >= 0 else None
             if not lm:
                 k += 1
                 continue
             mid = out[j + 1:k]
             if R == "x0":
-                out[j] = "ld.32.f.%s %s, %s" % (lm.group(1), T, lm.group(2))
+                out[j] = "ld.%s.f.%s %s, %s" % (U, lm.group(1), T, lm.group(2))
             elif not any(re.search(r"\b%s\b" % re.escape(R), x) for x in mid) and \
                     not any(re.search(r"\b%s\b" % re.escape(T), x) for x in out[k + 1:]):
-                out[j] = "ld.32.f.%s %s, %s" % (lm.group(1), R, lm.group(2))
+                out[j] = "ld.%s.f.%s %s, %s" % (N, lm.group(1), R, lm.group(2))
             else:
                 k += 1
                 continue

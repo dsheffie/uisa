@@ -162,10 +162,13 @@ formats:
   M:   {fields: [[op,31,26],[rd,25,20],[rs1,19,14],[sp,13,12],[imm,11,0]], imm: {signed: true, scale: 1}}
   # probes: um selects what the probe does to u (0 nothing, 1 .us set, 2 .ua and; 3 reserved)
   MP:  {fields: [[op,31,26],[rd,25,20],[rs1,19,14],[sp,13,12],[um,11,10],[imm,9,0]], imm: {signed: true, scale: 1}}
-  # conditional loads: lk = 0 8u, 1 8s, 2 16u, 3 16s, 4 32 (5-7 reserved)
+  # conditional loads: lk = 0 8u, 1 8s, 2 16u, 3 16s, 4 32 (5-7 reserved); loads
+  # with flags: lk = 0 8u, 2 16u, 4 32, 5 8 (merge), 6 16 (merge) (1, 3, 7 reserved)
   MCL: {fields: [[op,31,26],[rd,25,20],[rs1,19,14],[sp,13,12],[lk,11,9],[imm,8,0]], imm: {signed: true, scale: 1}}
   # conditional stores: data in rd (as st.N); sz = 0 8, 1 16, 2 32 (3 reserved); ul = 1 unlocking (stu.c)
   MCS: {fields: [[op,31,26],[rd,25,20],[rs1,19,14],[sp,13,12],[sz,11,10],[ul,9,9],[imm,8,0]], imm: {signed: true, scale: 1}}
+  # stores with flags (the STC major's sz 3): data in rd; fz = 0 8, 1 16, 2 32 (3 reserved)
+  MSF: {fields: [[op,31,26],[rd,25,20],[rs1,19,14],[sp,13,12],[sz,11,10],[fz,9,8],[imm,7,0]], imm: {signed: true, scale: 1}}
   # stores with base-register writeback: rd is tied to rs1 and receives the updated address
   MW:  {fields: [[op,31,26],[rd,25,20],[rs1,19,14],[rs2,13,8],[sp,7,6],[imm,5,0]], imm: {signed: true, scale: 1}}
   # compare-and-swap: rd is both the value stored and the result, rs2 the compare value
@@ -177,6 +180,7 @@ formats:
   # guest control flow: displacements are bytes, relative to the guest instruction's address
   CG:  {fields: [[op,31,26],[cond,25,22],[imm,21,0]], imm: {signed: true, scale: 1}}
   FC:  {fields: [[op,31,26],[rsv,25,25],[rs1,24,20],[imm,19,0]], imm: {signed: true, scale: 1}}
+  DG:  {fields: [[op,31,26],[rd,25,20],[cond,19,16],[imm,15,0]], imm: {signed: true, scale: 1}}
   BG:  {fields: [[op,31,26],[rs1,25,20],[cond,19,19],[imm,18,0]], imm: {signed: true, scale: 1}}
 
 # Major opcodes (bits 31:26). Unlisted values are reserved; 51..52 are held
@@ -221,7 +225,7 @@ majors:
   PROBER: 36
   PROBEW: 37
   SYS: 38
-  LD32F: 39       # ld.32.f: ld.32 that also writes NZVC (the BF ops are ALU fn 96-98)
+  LDF: 39         # ld.N.f: loads that also write NZVC (the BF ops are ALU fn 96-98)
   BFI: 40
   GBCC: 41
   GBZ: 42
@@ -233,6 +237,7 @@ majors:
   FP: 48          # floating point (fp_regs; fn selects)
   FCOND: 49       # fcond: an FP condition into u
   GBU: 50         # gb.u: the guest branch on u
+  GDB: 51         # gdb.<c>: count and branch (DBcc)
   STC: 53         # conditional stores (st.c, stu.c), on u
   LDC: 54         # conditional loads (ld.c), on u
   CAS: 55
@@ -345,6 +350,9 @@ base_ops:
   - {name: gb.u, title: "Guest Branch on Predicate", major: GBU, cond: 0, fmt: CG, asm: [imm], unit: br, cti: gbranch, reads_flags: [u], sem: "if (uin) GNPC_SET(GPC_INSN + b);", desc: "Guest branch if the predicate u is set (FBcc, after fcond)."}
   - {name: gbz, title: "Guest Branch if Zero",     major: GBZ, cond: 0, fmt: BG, asm: [rs1, imm], unit: br, cti: gbranch, sem: "if (a == 0) GNPC_SET(GPC_INSN + b);", desc: "Guest branch if rs1 is zero."}
   - {name: gbnz, title: "Guest Branch if Nonzero",    major: GBZ, cond: 1, fmt: BG, asm: [rs1, imm], unit: br, cti: gbranch, sem: "if (a != 0) GNPC_SET(GPC_INSN + b);", desc: "Guest branch if rs1 is nonzero (DBF)."}
+  - {family: gdb, title: "Guest Count and Branch", major: GDB, per_cond: guest, fmt: DG, asm: [rd, imm], reads_rd: true, imm_signed: true, unit: br, cti: gbranch, reads_flags: [nzvc],
+     sem: "uint32_t m = COND ? 0u : 0xffffu; r = (OLD & 0xffff0000u) | ((OLD + m) & 0xffffu); if ((OLD & m) != 0) GNPC_SET(GPC_INSN + b);",
+     desc: "68k DBcc: if cond is false, subtract 1 from the low word of rd (the upper word stays) and branch unless that word was 0; if cond is true, nothing. gdb.f is DBF. One register source and one result (rd is both): the adder makes the count while the branch tests the old one."}
   - {name: gjr, title: "Guest Jump Register",     major: GJR, fmt: I, asm: [rs1, imm], imm_signed: true, unit: br, cti: gjump, sem: "GNPC_SET(a + b);", desc: "Guest jump to rs1 + imm (JMP, JSR, RTS). gjr x0, abs jumps to an absolute address."}
   - {name: gpushr, title: "Guest Push Return Address",  major: GPUSHR, fmt: I, asm: [rd, imm], tied: true, imm_signed: true, unit: mem, store_bytes: 4,
      sem: "GSTORE(GDATA, a - 4, 4, GPC_INSN + b); r = a - 4;",
@@ -448,14 +456,32 @@ mem_ops:
   - {name: ld.16u, title: "Load 16-bit Unsigned", major: LD16U, kind: load,  bytes: 2, signed: false}
   - {name: ld.16s, title: "Load 16-bit Signed", major: LD16S, kind: load,  bytes: 2, signed: true}
   - {name: ld.32, title: "Load 32-bit",  major: LD32,  kind: load,  bytes: 4, signed: false}
-  # ld.32 that also sets the flags as MOVE.L does (N, Z from the value, V and
-  # C cleared, X kept): a 68k MOVE.L / TST.L with a memory source is one
-  # uop, not a load and a flag-setting mov behind it
-  - {name: ld.32.f, title: "Load 32-bit, Setting Flags", major: LD32F, kind: load, bytes: 4, signed: false, writes_flags: [N, Z, V, C],
+  # Loads that also set the flags as MOVE does (N, Z from the value, V and C
+  # cleared, X kept): a 68k MOVE / TST with a memory source is one uop, not a
+  # load and a flag-setting mov behind it. ld.8.f and ld.16.f write the low
+  # bits of rd and keep the rest, as MOVE.B / MOVE.W to Dn do; ld.8u.f and
+  # ld.16u.f zero-extend, for a value on its way elsewhere (format MCL).
+  - {name: ld.8.f, title: "Load 8-bit into Low Byte, Setting Flags", major: LDF, lk: 5, kind: load, bytes: 1, signed: false, fmt: MCL, merge: true, writes_flags: [N, Z, V, C],
+     desc: "rd[7:0] = the byte, rd[31:8] unchanged; N = bit 7 of the byte, Z = (byte == 0), V = C = 0; X unaffected (68k MOVE.B to Dn)."}
+  - {name: ld.16.f, title: "Load 16-bit into Low Half, Setting Flags", major: LDF, lk: 6, kind: load, bytes: 2, signed: false, fmt: MCL, merge: true, writes_flags: [N, Z, V, C],
+     desc: "rd[15:0] = the word, rd[31:16] unchanged; N = bit 15 of the word, Z = (word == 0), V = C = 0; X unaffected (68k MOVE.W to Dn)."}
+  - {name: ld.8u.f, title: "Load 8-bit Unsigned, Setting Flags", major: LDF, lk: 0, kind: load, bytes: 1, signed: false, fmt: MCL, writes_flags: [N, Z, V, C],
+     desc: "As ld.8u, and N = bit 7 of the byte, Z = (byte == 0), V = C = 0; X unaffected."}
+  - {name: ld.16u.f, title: "Load 16-bit Unsigned, Setting Flags", major: LDF, lk: 2, kind: load, bytes: 2, signed: false, fmt: MCL, writes_flags: [N, Z, V, C],
+     desc: "As ld.16u, and N = bit 15 of the word, Z = (word == 0), V = C = 0; X unaffected."}
+  - {name: ld.32.f, title: "Load 32-bit, Setting Flags", major: LDF, lk: 4, kind: load, bytes: 4, signed: false, fmt: MCL, writes_flags: [N, Z, V, C],
      desc: "As ld.32, and N = bit 31 of the value, Z = (value == 0), V = C = 0; X unaffected (68k MOVE.L's flags)."}
   - {name: st.8, title: "Store 8-bit",   major: ST8,   kind: store, bytes: 1}
   - {name: st.16, title: "Store 16-bit",  major: ST16,  kind: store, bytes: 2}
   - {name: st.32, title: "Store 32-bit",  major: ST32,  kind: store, bytes: 4}
+  # Stores that also set the flags as MOVE does (N, Z from the value stored, V
+  # and C cleared, X kept): a 68k MOVE / CLR to memory is one uop.
+  - {name: st.8.f, title: "Store 8-bit, Setting Flags", major: STC, sz: 3, fz: 0, kind: store, bytes: 1, fmt: MSF, writes_flags: [N, Z, V, C],
+     desc: "As st.8, and N = bit 7 of the byte, Z = (byte == 0), V = C = 0; X unaffected (68k MOVE.B to memory)."}
+  - {name: st.16.f, title: "Store 16-bit, Setting Flags", major: STC, sz: 3, fz: 1, kind: store, bytes: 2, fmt: MSF, writes_flags: [N, Z, V, C],
+     desc: "As st.16, and N = bit 15 of the word, Z = (word == 0), V = C = 0; X unaffected."}
+  - {name: st.32.f, title: "Store 32-bit, Setting Flags", major: STC, sz: 3, fz: 2, kind: store, bytes: 4, fmt: MSF, writes_flags: [N, Z, V, C],
+     desc: "As st.32, and N = bit 31 of the value, Z = (value == 0), V = C = 0; X unaffected."}
   - {name: ldl.8, title: "Locked Load 8-bit",  major: LDL8,  kind: load,  bytes: 1, signed: false, locked: begin, desc: "Locked load: begins an atomic sequence (TAS, CAS, CAS2). Executes non-speculatively."}
   - {name: ldl.16, title: "Locked Load 16-bit", major: LDL16, kind: load,  bytes: 2, signed: false, locked: begin}
   - {name: ldl.32, title: "Locked Load 32-bit", major: LDL32, kind: load,  bytes: 4, signed: false, locked: begin}

@@ -273,9 +273,10 @@ void Machine::step(const uisa_fuop &u) {
   } else if (o.is_load) {
     uint32_t addr = a + immv, v = load(fc_space(space, false), addr, o.mem_bytes);
     if (o.load_signed) v = (uint32_t)SX(v, 8 * o.mem_bytes);
-    R[u.rd] = v;
-    if (o.writes_nzvc && fail == R_MATCH) {     // ld.32.f: MOVE.L's flags
-      N = (v >> 31) & 1; Z = v == 0; V = false; C = false;
+    uint32_t keep = o.reads_rd ? ~MSK(8 * o.mem_bytes) : 0;   // ld.8.f, ld.16.f: the low bits of rd
+    R[u.rd] = (R[u.rd] & keep) | v;
+    if (o.writes_nzvc && fail == R_MATCH) {     // ld.N.f: MOVE's flags
+      N = (v >> (8 * o.mem_bytes - 1)) & 1; Z = v == 0; V = false; C = false;
     }
   } else if (o.is_store) {
     int fc = fc_space(space, true);
@@ -291,6 +292,10 @@ void Machine::step(const uisa_fuop &u) {
       R[u.rd] = a + immv;
     } else {
       store(fc, a + immv, o.mem_bytes, R[u.rd]);
+      if (o.writes_nzvc && fail == R_MATCH) {   // st.N.f: MOVE's flags
+        uint32_t v = R[u.rd] & MSK(8 * o.mem_bytes);
+        N = (v >> (8 * o.mem_bytes - 1)) & 1; Z = v == 0; V = false; C = false;
+      }
     }
   } else if (o.unit == UNIT_FPU) {
     fpop(u);

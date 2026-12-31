@@ -243,7 +243,7 @@ produced them. Each spec entry's `title` names its page in the manual.
 
 # Reference (generated)
 
-Spec version **0.1-draft**. 797 concrete instruction variants.
+Spec version **0.1-draft**. 841 concrete instruction variants.
 
 ## Parameters
 
@@ -299,6 +299,7 @@ FP registers are a namespace of their own, 64 bits each, named only by the regis
 | MP | `op[31:26]` `rd[25:20]` `rs1[19:14]` `sp[13:12]` `um[11:10]` `imm[9:0]` | signed |
 | MCL | `op[31:26]` `rd[25:20]` `rs1[19:14]` `sp[13:12]` `lk[11:9]` `imm[8:0]` | signed |
 | MCS | `op[31:26]` `rd[25:20]` `rs1[19:14]` `sp[13:12]` `sz[11:10]` `ul[9:9]` `imm[8:0]` | signed |
+| MSF | `op[31:26]` `rd[25:20]` `rs1[19:14]` `sp[13:12]` `sz[11:10]` `fz[9:8]` `imm[7:0]` | signed |
 | MW | `op[31:26]` `rd[25:20]` `rs1[19:14]` `rs2[13:8]` `sp[7:6]` `imm[5:0]` | signed |
 | MC | `op[31:26]` `rd[25:20]` `rs1[19:14]` `rs2[13:8]` `sp[7:6]` `sz[5:4]` `imm[3:0]` | signed |
 | MV | `op[31:26]` `dir[25:25]` `rsv[24:20]` `rs1[19:14]` `rs2[13:8]` `sp[7:6]` `sz[5:4]` `imm[3:0]` | signed |
@@ -306,6 +307,7 @@ FP registers are a namespace of their own, 64 bits each, named only by the regis
 | BFI | `op[31:26]` `rd[25:20]` `rs1[19:14]` `fn[13:12]` `f[11:11]` `off[10:6]` `wid[5:1]` `rsv[0:0]` |  |
 | CG | `op[31:26]` `cond[25:22]` `imm[21:0]` | signed |
 | FC | `op[31:26]` `rsv[25:25]` `rs1[24:20]` `imm[19:0]` | signed |
+| DG | `op[31:26]` `rd[25:20]` `cond[19:16]` `imm[15:0]` | signed |
 | BG | `op[31:26]` `rs1[25:20]` `cond[19:19]` `imm[18:0]` | signed |
 
 Base ops can override immediate signedness (e.g. logical immediates are zero-extended).
@@ -318,9 +320,9 @@ Base ops can override immediate signedness (e.g. logical immediates are zero-ext
 | **8** | SRLI | SRAI | RORI | LUI | AUIPC | JAL | JALR | CALL |
 | **16** | BR | BCC | GOP | GOPZ | GOPI | GOPIZ | LD8U | LD8S |
 | **24** | LD16U | LD16S | LD32 | ST8 | ST16 | ST32 | LDL8 | LDL16 |
-| **32** | LDL32 | STU8 | STU16 | STU32 | PROBER | PROBEW | SYS | LD32F |
+| **32** | LDL32 | STU8 | STU16 | STU32 | PROBER | PROBEW | SYS | LDF |
 | **40** | BFI | GBCC | GBZ | GPCADDI | GOPN | GOPZN | GOPIN | GOPIZN |
-| **48** | FP | FCOND | GBU | *FP* | *FP* | STC | LDC | CAS |
+| **48** | FP | FCOND | GBU | GDB | *FP* | STC | LDC | CAS |
 | **56** | GJR | GPUSHR | STPRE8 | STPRE16 | STPRE32 | STPOST8 | STPOST16 | STPOST32 |
 
 ## Base operations
@@ -409,6 +411,7 @@ No flags, full 32-bit results, unless the row says otherwise. Operand names: `a`
 | `gb.u` | CG | GBU cond=0 | imm | `if (uin) GNPC_SET(GPC_INSN + b);` | Guest branch if the predicate u is set (FBcc, after fcond). (reads u) |
 | `gbz` | BG | GBZ cond=0 | rs1, imm | `if (a == 0) GNPC_SET(GPC_INSN + b);` | Guest branch if rs1 is zero. |
 | `gbnz` | BG | GBZ cond=1 | rs1, imm | `if (a != 0) GNPC_SET(GPC_INSN + b);` | Guest branch if rs1 is nonzero (DBF). |
+| `gdb.<cc>` | DG | GDB cond=cc | rd, imm | `uint32_t m = COND ? 0u : 0xffffu; r = (OLD & 0xffff0000u) \| ((OLD + m) & 0xffffu); if ((OLD & m) != 0) GNPC_SET(GPC_INSN + b);` | 68k DBcc: if cond is false, subtract 1 from the low word of rd (the upper word stays) and branch unless that word was 0; if cond is true, nothing. gdb.f is DBF. One register source and one result (rd is both): the adder makes the count while the branch tests the old one. cc: t f hi ls cc cs ne eq vc vs pl mi ge lt gt le. (reads nzvc) |
 | `gjr` | I | GJR | rs1, imm | `GNPC_SET(a + b);` | Guest jump to rs1 + imm (JMP, JSR, RTS). gjr x0, abs jumps to an absolute address. |
 | `gpushr` | I | GPUSHR | rd, imm | `GSTORE(GDATA, a - 4, 4, GPC_INSN + b); r = a - 4;` | Push a return address: mem[rd - 4] = guest instruction address + imm (its length); rd = rd - 4. One register source and one result (rd is tied to rs1); the data is an immediate. A speculative store whose register result is ready at address generation. |
 | `gpcaddi` | I | GPCADDI | rd, imm | `r = GPC_INSN + b;` | rd = guest instruction address + imm (return addresses, PC-relative operands). |
@@ -847,10 +850,17 @@ Syntax: `ld.32.gd rd, disp(rs1)`; stores take the data register in the rd positi
 | `ld.16u` | LD16U | load | 2 |  |
 | `ld.16s` | LD16S | load (signed) | 2 |  |
 | `ld.32` | LD32 | load | 4 |  |
-| `ld.32.f` | LD32F | load | 4 | As ld.32, and N = bit 31 of the value, Z = (value == 0), V = C = 0; X unaffected (68k MOVE.L's flags). |
+| `ld.8.f` | LDF | load | 1 | rd[7:0] = the byte, rd[31:8] unchanged; N = bit 7 of the byte, Z = (byte == 0), V = C = 0; X unaffected (68k MOVE.B to Dn). |
+| `ld.16.f` | LDF | load | 2 | rd[15:0] = the word, rd[31:16] unchanged; N = bit 15 of the word, Z = (word == 0), V = C = 0; X unaffected (68k MOVE.W to Dn). |
+| `ld.8u.f` | LDF | load | 1 | As ld.8u, and N = bit 7 of the byte, Z = (byte == 0), V = C = 0; X unaffected. |
+| `ld.16u.f` | LDF | load | 2 | As ld.16u, and N = bit 15 of the word, Z = (word == 0), V = C = 0; X unaffected. |
+| `ld.32.f` | LDF | load | 4 | As ld.32, and N = bit 31 of the value, Z = (value == 0), V = C = 0; X unaffected (68k MOVE.L's flags). |
 | `st.8` | ST8 | store | 1 |  |
 | `st.16` | ST16 | store | 2 |  |
 | `st.32` | ST32 | store | 4 |  |
+| `st.8.f` | STC | store | 1 | As st.8, and N = bit 7 of the byte, Z = (byte == 0), V = C = 0; X unaffected (68k MOVE.B to memory). |
+| `st.16.f` | STC | store | 2 | As st.16, and N = bit 15 of the word, Z = (word == 0), V = C = 0; X unaffected. |
+| `st.32.f` | STC | store | 4 | As st.32, and N = bit 31 of the value, Z = (value == 0), V = C = 0; X unaffected. |
 | `ldl.8` | LDL8 | load lock-begin | 1 | Locked load: begins an atomic sequence (TAS, CAS, CAS2). Executes non-speculatively. |
 | `ldl.16` | LDL16 | load lock-begin | 2 |  |
 | `ldl.32` | LDL32 | load lock-begin | 4 |  |

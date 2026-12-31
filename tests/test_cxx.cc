@@ -107,7 +107,7 @@ static void test_decode() {
     n++;
   }
   check(n == UISA_NUM_OPS - 1, "vector count");
-  check(decode(0xcc000000u).op == UISA_ILLEGAL, "reserved major (FP, 51) is illegal");
+  check(decode(0xd0000000u).op == UISA_ILLEGAL, "reserved major (FP, 52) is illegal");
 }
 
 // the millicode predicate u: encodings, reserved values, the op table's u bits
@@ -117,10 +117,10 @@ static void test_u() {
     check(decode((37u << 26) | (sp << 12) | (3u << 10)).op == UISA_ILLEGAL, "probe.w um=3 is illegal");
     for (uint32_t lk = 5; lk < 8; lk++)
       check(decode((54u << 26) | (sp << 12) | (lk << 9)).op == UISA_ILLEGAL, "ld.c lk 5-7 is illegal");
-    for (uint32_t ul = 0; ul < 2; ul++)
-      check(decode((53u << 26) | (sp << 12) | (3u << 10) | (ul << 9)).op == UISA_ILLEGAL, "st.c sz=3 is illegal");
+    // (st.c's sz 3 is st.N.f, bits 9:8 the size)
+    check(decode((53u << 26) | (sp << 12) | (3u << 10) | (3u << 8)).op == UISA_ILLEGAL, "st.f fz=3 is illegal");
   }
-  for (uint32_t m = 51; m <= 52; m++) check(decode(m << 26).op == UISA_ILLEGAL, "majors 51-52 reserved (FP)");
+  check(decode(52u << 26).op == UISA_ILLEGAL, "major 52 reserved (FP)");
   // major 48: FP ops; their FP register fields (opinfo fpregs: bit 0 rd, 1 rs1, 2 rs2)
   check(decode(48u << 26).op == UISA_FADD_R && OPS[UISA_FADD_R].fpregs == 7 && OPS[UISA_FADD_R].unit == UNIT_FPU,
         "fadd.r: major 48 fn 0, FP rd rs1 rs2");
