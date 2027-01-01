@@ -60,8 +60,8 @@ module tb_decode;
     // the millicode predicate u: reserved um / lk / sz values, and the u bits
     if (uisa_decode({6'd36, 12'd0, 2'd1, 2'd3, 10'd0}).op != UISA_ILLEGAL) fails++;   // probe.r um=3
     if (uisa_decode({6'd37, 12'd0, 2'd2, 2'd3, 10'd0}).op != UISA_ILLEGAL) fails++;   // probe.w um=3
-    if (uisa_decode({6'd54, 12'd0, 2'd1, 3'd5, 9'd0}).op != UISA_ILLEGAL) fails++;   // ld.c lk=5
-    if (uisa_decode({6'd54, 12'd0, 2'd1, 3'd7, 9'd0}).op != UISA_ILLEGAL) fails++;   // ld.c lk=7
+    if (uisa_decode({6'd54, 12'd0, 2'd1, 3'd5, 9'd0}).op != UISA_LD_8U_POST_GD) fails++;   // ld.c lk=5
+    if (uisa_decode({6'd54, 12'd0, 2'd1, 3'd7, 9'd0}).op != UISA_LD_32_POST_GD) fails++;   // ld.c lk=7
     if (uisa_decode({6'd53, 12'd0, 2'd1, 2'd3, 2'd3, 8'd0}).op != UISA_ILLEGAL) fails++;   // st.f fz=3
     begin
       uisa_dec_t p, a, l, s, b, e;

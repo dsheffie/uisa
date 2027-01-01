@@ -561,6 +561,19 @@ mem_ops:
   - {name: stu.c.32, title: "Conditional Unlocking Store 32-bit", major: STC, sz: 2, ul: 1, kind: store, bytes: 4, locked: end, fmt: MCS, reads_flags: [u],
      sem: "if (uin) STORE(sp, a + IMM, 4, OLD); UNLOCK();",
      desc: "Conditional unlocking store: if u is set, exactly stu.32; if u is clear, nothing is stored. It releases the lock either way."}
+  # Loads with base post-update, for walking a pointer in native code: two
+  # results, rd and the base.  They fill the lk values ld.c and ld.N.f leave.
+  # The base must be d0-a7 and not rd.
+  - {name: ld.8u.post, title: "Load 8-bit Unsigned with Post-Update", major: LDC, lk: 5, kind: load, bytes: 1, signed: false, fmt: MCL, writeback: post,
+     desc: "rd = [rs1]; rs1 = rs1 + imm."}
+  - {name: ld.8s.post, title: "Load 8-bit Signed with Post-Update", major: LDF, lk: 1, kind: load, bytes: 1, signed: true, fmt: MCL, writeback: post,
+     desc: "rd = [rs1]; rs1 = rs1 + imm."}
+  - {name: ld.16u.post, title: "Load 16-bit Unsigned with Post-Update", major: LDC, lk: 6, kind: load, bytes: 2, signed: false, fmt: MCL, writeback: post,
+     desc: "rd = [rs1]; rs1 = rs1 + imm."}
+  - {name: ld.16s.post, title: "Load 16-bit Signed with Post-Update", major: LDF, lk: 3, kind: load, bytes: 2, signed: true, fmt: MCL, writeback: post,
+     desc: "rd = [rs1]; rs1 = rs1 + imm."}
+  - {name: ld.32.post, title: "Load 32-bit with Post-Update", major: LDC, lk: 7, kind: load, bytes: 4, signed: false, fmt: MCL, writeback: post,
+     desc: "rd = [rs1]; rs1 = rs1 + imm."}
   # Stores with base writeback, for -(An) and (An)+ destinations and pushes.
   # .pre:  address = rs1 + imm, rd = address      (st.32.pre.gd d0, -4(a7))
   # .post: address = rs1,       rd = rs1 + imm    (st.32.post.gd d0, 4(a0))

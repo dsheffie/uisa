@@ -1,0 +1,223 @@
+diff --git a/basicBlock.cc b/basicBlock.cc
+index bbdfc83..cbeef29 100644
+--- a/basicBlock.cc
++++ b/basicBlock.cc
+@@ -82,10 +82,7 @@ void basicBlock::dumpCFG() {
+ 
+ void basicBlock::dropAllBBs() {
+   cfgCnt = 0;
+-  for(auto &p : bbMap) {
+-    delete p.second;
+-  }
+-  bbMap.clear();
++  bbMap.clear();	/* rvopt: the blocks belong to their regions */
+   insMap.clear();
+   globals::cBB = nullptr;
+ }
+diff --git a/cfgBasicBlock.cc b/cfgBasicBlock.cc
+index 900f25b..c5f2f69 100644
+--- a/cfgBasicBlock.cc
++++ b/cfgBasicBlock.cc
+@@ -129,7 +129,7 @@ bool cfgBasicBlock::has_jal_jr_jalr() {
+     Insn *ins = insns[i];
+     if(dynamic_cast<insn_jr*>(ins))
+       return true;
+-    if(dynamic_cast<insn_jalr*>(ins))
++    if(dynamic_cast<abiInsn*>(ins))
+       return true;
+     if(dynamic_cast<insn_jal*>(ins))
+       return true;    
+diff --git a/regionCFG.cc b/regionCFG.cc
+index 3a8567e..d10c959 100644
+--- a/regionCFG.cc
++++ b/regionCFG.cc
+@@ -345,16 +345,13 @@ bool regionCFG::buildCFG(std::vector<basicBlock*> &region) {
+     
+     if(bb==nullptr) die();
+     
+-    if(bb->preds.size() == 0) {
+-      assert(head == nullptr);
+-      head = bb;
+-    }
++
+     
+     blocks.insert(bb);
+     maxInsnInBB = std::max(maxInsnInBB, bb->getNumIns());
+   }
+-  std::cout << maxInsnInBB << " max instructions in a bb\n";
+   
++  head = region[0];	/* rvopt: the function's entry */
+   if(head==nullptr) {
+     std::set<basicBlock*> succs_seen, preds_seen;
+     std::list<basicBlock*> succs_finish, preds_finish;
+@@ -417,11 +414,6 @@ bool regionCFG::buildCFG(std::vector<basicBlock*> &region) {
+   }
+ 
+   
+-  std::cerr << "regionCFG block @ 0x"
+-	    << std::hex << head->getEntryAddr()
+-	    << std::dec
+-	    << " with " << blocks.size()
+-	    << " basicblocks\n";
+ 
+   blockvec.reserve(blocks.size());
+   for(auto bb : blocks) {
+@@ -503,7 +495,7 @@ bool regionCFG::analyzeGraph() {
+   
+   computeDominanceFrontiers();
+   /* search for natural loops */
+-  findNaturalLoops();
++  /* rvopt finds loops on its own IR */
+ 
+   //printNaturalLoops();
+   
+@@ -544,11 +536,6 @@ bool regionCFG::analyzeGraph() {
+   }
+   
+  
+-  dumpIR();
+-  dumpRISCV();
+-  asDot();
+-  asText();
+-  
+   return true;
+ }
+ 
+diff --git a/riscvInstruction.cc b/riscvInstruction.cc
+index 9a06e70..496d98a 100644
+--- a/riscvInstruction.cc
++++ b/riscvInstruction.cc
+@@ -1465,7 +1465,82 @@ inline static Insn* decodeRtype(uint32_t inst, uint64_t addr){
+ }
+ 
+ 
++std::set<uint64_t> g_tail_pcs;
++static const int g_clobbers[] = {1,5,6,7,10,11,12,13,14,15,16,17,28,29,30,31};
++
++std::vector<int> abiInsn::reads() const {
++  std::vector<int> v;
++  const int rs1 = (inst>>15) & 31;
++  if(kind == kind_t::ret) {
++    v = {rs1, 10, 11, 2, 8, 9};
++    for(int i = 18; i < 28; i++) {
++      v.push_back(i);
++    }
++  }
++  else {
++    for(int i = 10; i < 18; i++) {
++      v.push_back(i);
++    }
++    v.push_back(2);
++    if(is_jalr(inst) or is_jr(inst)) {
++      v.push_back(rs1);
++    }
++    if(kind == kind_t::tail) {
++      for(int i : {1, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27}) {
++        v.push_back(i);
++      }
++    }
++  }
++  return v;
++}
++
++void abiInsn::recDefines(cfgBasicBlock *cBB, regionCFG *cfg) {
++  if(kind == kind_t::call) {
++    for(int r : g_clobbers) {
++      cfg->gprDefinitionBlocks[r].insert(cBB);
++    }
++  }
++}
++
++void abiInsn::recUses(cfgBasicBlock *cBB) {
++  for(int r : reads()) {
++    cBB->gprRead[r] = true;
++  }
++}
++
++void abiInsn::hookupRegs(MipsRegTable<ssaInsn> &tbl) {
++  for(int r : reads()) {
++    addSrc(tbl.gprTbl[r]);
++  }
++  if(kind == kind_t::call) {
++    for(int r : g_clobbers) {
++      callProj *p = new callProj(r, this);
++      projs.push_back(p);
++      tbl.gprTbl[r] = p;
++    }
++  }
++}
++
+ Insn* getInsn(uint32_t inst, uint64_t addr){
++  if(g_tail_pcs.count(addr)) {
++    return new abiInsn(inst, addr, abiInsn::kind_t::tail);
++  }
++  if(is_jal(inst) or is_jalr(inst)) {
++    return new abiInsn(inst, addr, abiInsn::kind_t::call);
++  }
++  if(is_jr(inst)) {
++    if(((inst>>15)&31) != 1) {
++      std::cerr << "indirect jump at " << std::hex << addr << std::dec << "\n";
++      die();
++    }
++    return new abiInsn(inst, addr, abiInsn::kind_t::ret);
++  }
++  if((inst & 127) == 0x73) {
++    return new abiInsn(inst, addr, abiInsn::kind_t::halt);
++  }
++  if((inst & 127) == 0x0b) {	/* T-Head bit-field extracts: an I-type's registers */
++    return new iTypeInsn(inst, addr);
++  }
+   uint32_t opcode = inst & 127;
+   uint32_t rd = (inst>>7) & 31;
+   riscv_t m(inst);
+diff --git a/riscvInstruction.hh b/riscvInstruction.hh
+index 6d4587f..a10791b 100644
+--- a/riscvInstruction.hh
++++ b/riscvInstruction.hh
+@@ -27,6 +27,7 @@ protected:
+ public:
+   void set(regionCFG *cfg, cfgBasicBlock *cBB);
+   size_t getInsnId();
++  uint32_t getRaw() const { return inst; }
+   std::string getString() const;
+   
+   virtual void recDefines(cfgBasicBlock *cBB, regionCFG *cfg);
+@@ -188,4 +189,26 @@ public:
+ 
+ 
+ 
++/* rvopt: calls, returns and tail calls with the ABI's register effects.
++ * sources = a0..a7 [, target] for a call; rs1, a0, a1, sp, s0..s11 for a return */
++class callProj : public ssaInsn {
++public:
++  ssaInsn *call;
++  callProj(int32_t gpr, ssaInsn *call) : ssaInsn(gpr, insnDefType::gpr), call(call) {}
++};
++
++class abiInsn : public Insn {
++public:
++  enum class kind_t {call, ret, tail, halt};
++  kind_t kind;
++  std::vector<callProj*> projs;
++  abiInsn(uint32_t inst, uint64_t addr, kind_t kind) : Insn(inst, addr, insnDefType::no_dest), kind(kind) {}
++  uint32_t getInst() const { return inst; }
++  void recDefines(cfgBasicBlock *cBB, regionCFG *cfg) override;
++  void recUses(cfgBasicBlock *cBB) override;
++  void hookupRegs(MipsRegTable<ssaInsn> &tbl) override;
++  std::vector<int> reads() const;
++};
++extern std::set<uint64_t> g_tail_pcs;
++
+ #endif
+diff --git a/ssaInsn.hh b/ssaInsn.hh
+index 31a03d6..9dd8caa 100644
+--- a/ssaInsn.hh
++++ b/ssaInsn.hh
+@@ -94,6 +94,7 @@ class phiNode : public ssaInsn {
+  public:
+   phiNode(int32_t gprId, insnDefType insnType = insnDefType::unknown) :
+     ssaInsn(gprId, insnType) {}
++  const std::vector<std::pair<cfgBasicBlock*, ssaInsn*>> &getInBound() const { return inBoundEdges; }
+   virtual void print() const = 0;
+   virtual void addIncomingEdge(regionCFG *cfg, cfgBasicBlock *b)  = 0;
+   virtual void dumpSSA(std::ostream &out) const override;

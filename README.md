@@ -1,8 +1,9 @@
 # uisa
 The micro-op instruction set and millicode of an out-of-order 68040-compatible core:
 the specification (`spec/`), a functional model (`model/`), the millicode
-(`millicode/`) and the C compiler that builds it (`compiler/`).  `make` generates
-everything and runs the tests; start with `doc/intro.md`.
+(`millicode/`) and the C compiler that builds it (`compiler/`).  `rvopt/` turns
+RV32 and 68k programs into native uisa ones, and is built separately (`make rvopt`).
+`make` generates everything and runs the tests; start with `doc/intro.md`.
 
 ## Acknowledgments
 Thank you to the people whose work this learned from:

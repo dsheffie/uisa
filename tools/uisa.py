@@ -233,7 +233,7 @@ class Spec:
                     fixed["um"] = um
                     rf = ["u"] if umode == "and" else []
                     wf = ["u"] if umode else []
-                if wb:
+                if wb and op["kind"] == "store":
                     operands = ["rs2", "mem"]    # data in rs2; rd = rs1 gets the new address
                 elif cas:
                     operands = ["rd", "rs2", "mem"]   # rd: value to store in, old operand out; rs2: compare
@@ -244,7 +244,7 @@ class Spec:
                 attrs = dict(kind=op["kind"], unit="mem", bytes=op["bytes"],
                              signed=op.get("signed", False), locked=op.get("locked"),
                              space=sp["name"], desc=op.get("desc", ""), sem=None, writeback=wb,
-                             cti=None, serialize=op.get("locked") is not None or cas or mov16, tied=bool(wb),
+                             cti=None, serialize=op.get("locked") is not None or cas or mov16, tied=bool(wb) and op["kind"] == "store",
                              reads_rd=cas or op.get("merge", False),
                              imm_signed=True, imm_max=None, reads_flags=rf, writes_flags=wf,
                              conditional="u" in rf and op["kind"] in ("load", "store"), umode=umode,
@@ -381,7 +381,7 @@ class Spec:
         """values: dict of field-level operand values (rd, rs1, rs2, imm, off, wid)."""
         word = v.match
         vals = dict(values)
-        if v.attrs.get("writeback"):
+        if v.attrs.get("writeback") and v.kind == "store":
             vals["rd"] = vals["rs1"]       # the base register is also the result
         elif v.tied:
             vals["rs1"] = vals["rd"]

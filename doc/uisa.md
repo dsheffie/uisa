@@ -243,7 +243,7 @@ produced them. Each spec entry's `title` names its page in the manual.
 
 # Reference (generated)
 
-Spec version **0.1-draft**. 856 concrete instruction variants.
+Spec version **0.1-draft**. 876 concrete instruction variants.
 
 ## Parameters
 
@@ -897,6 +897,11 @@ Syntax: `ld.32.gd rd, disp(rs1)`; stores take the data register in the rd positi
 | `stu.c.8` | STC | store lock-end, reads u | 1 | Conditional unlocking store: if u is set, exactly stu.8; if u is clear, nothing is stored. It releases the lock (ends the locked sequence) either way. |
 | `stu.c.16` | STC | store lock-end, reads u | 2 | Conditional unlocking store: if u is set, exactly stu.16; if u is clear, nothing is stored. It releases the lock either way. |
 | `stu.c.32` | STC | store lock-end, reads u | 4 | Conditional unlocking store: if u is set, exactly stu.32; if u is clear, nothing is stored. It releases the lock either way. |
+| `ld.8u.post` | LDC | load | 1 | rd = [rs1]; rs1 = rs1 + imm. |
+| `ld.8s.post` | LDF | load (signed) | 1 | rd = [rs1]; rs1 = rs1 + imm. |
+| `ld.16u.post` | LDC | load | 2 | rd = [rs1]; rs1 = rs1 + imm. |
+| `ld.16s.post` | LDF | load (signed) | 2 | rd = [rs1]; rs1 = rs1 + imm. |
+| `ld.32.post` | LDC | load | 4 | rd = [rs1]; rs1 = rs1 + imm. |
 | `st.8.pre` | STPRE8 | store | 1 |  |
 | `st.16.pre` | STPRE16 | store | 2 |  |
 | `st.32.pre` | STPRE32 | store | 4 |  |

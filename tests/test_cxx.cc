@@ -115,8 +115,9 @@ static void test_u() {
   for (uint32_t sp = 0; sp < 4; sp++) {
     check(decode((36u << 26) | (sp << 12) | (3u << 10)).op == UISA_ILLEGAL, "probe.r um=3 is illegal");
     check(decode((37u << 26) | (sp << 12) | (3u << 10)).op == UISA_ILLEGAL, "probe.w um=3 is illegal");
-    for (uint32_t lk = 5; lk < 8; lk++)
-      check(decode((54u << 26) | (sp << 12) | (lk << 9)).op == UISA_ILLEGAL, "ld.c lk 5-7 is illegal");
+    check(decode((54u << 26) | (sp << 12) | (5u << 9)).op == UISA_LD_8U_POST_H + sp, "ld.8u.post is ld.c lk 5");
+    check(decode((54u << 26) | (sp << 12) | (6u << 9)).op == UISA_LD_16U_POST_H + sp, "ld.16u.post is ld.c lk 6");
+    check(decode((54u << 26) | (sp << 12) | (7u << 9)).op == UISA_LD_32_POST_H + sp, "ld.32.post is ld.c lk 7");
     // (st.c's sz 3 is st.N.f, bits 9:8 the size)
     check(decode((53u << 26) | (sp << 12) | (3u << 10) | (3u << 8)).op == UISA_ILLEGAL, "st.f fz=3 is illegal");
   }

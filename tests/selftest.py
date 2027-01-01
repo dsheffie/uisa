@@ -53,7 +53,9 @@ def test_u(spec):
                 expect(spec.match((major << 26) | (sp << 12) | (um << 10)) is not None, "probe um=%d is legal" % um)
         for lk in range(8):
             v = spec.match((54 << 26) | (sp << 12) | (lk << 9) | 7)
-            expect((v is None) == (lk >= 5), "ld.c lk=%d" % lk)
+            expect(v is not None and v.mnemonic.startswith(("ld.c.", "ld.8u.post.", "ld.16u.post.", "ld.32.post.")[max(0, lk - 4)]), "ld.c lk=%d" % lk)
+            v = spec.match((39 << 26) | (sp << 12) | (lk << 9) | 7)
+            expect((v is None) if lk == 7 else ("s.post." in v.mnemonic) == (lk in (1, 3)), "ld.N.f lk=%d" % lk)
         for sz in range(3):
             for ul in range(2):
                 v = spec.match((53 << 26) | (sp << 12) | (sz << 10) | (ul << 9) | 7)

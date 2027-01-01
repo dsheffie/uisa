@@ -43,12 +43,24 @@ compiler:
 	cmake -S compiler -B build/compiler -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
 	cmake --build build/compiler --target ucc -j8 >/dev/null
 
+# the RV32-to-uisa translator (rvopt/, CMake; fetches rv64analyzer), and its
+# tests, which need a RISC-V gcc (RVGCC=).  `test` only checks its tables.
+rvopt: $(GEN)
+	cmake -S rvopt -B build/rvopt >/dev/null
+	cmake --build build/rvopt -j8 >/dev/null
+
+rvopt-test: rvopt
+	bash rvopt/tests/run.sh
+
 test: $(GEN) compiler
 	python3 tests/selftest.py
 	python3 tests/test_m68kdec.py
 	python3 tools/flows.py check
 	c++ -std=c++17 -O1 -Wall -Wextra -Ibuild -o build/test_cxx tests/test_cxx.cc
 	./build/test_cxx
+	python3 rvopt/gen_isa.py build/rvopt_isa.inc
+	c++ -std=c++17 -O1 -Wall -Wextra -Ibuild -Irvopt -o build/test_rvopt_isa rvopt/tests/test_isa.cc
+	./build/test_rvopt_isa
 	python3 compiler/tests/test_ucc.py
 	python3 compiler/prog/test_prog.py 100
 	python3 tools/gen_model.py >/dev/null
@@ -73,4 +85,4 @@ release:
 clean:
 	rm -rf build $(VMDIR)
 
-.PHONY: all gen flows pdf compiler test release clean
+.PHONY: all gen flows pdf compiler rvopt rvopt-test test release clean
