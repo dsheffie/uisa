@@ -9,15 +9,15 @@ Histogram `ns22_boot_desktop.hist`: 262750897 instructions.
 | millicode | 2.23 |
 | unmapped | 0.00 |
 
-PLA and sequencer flows average **1.42 uops per 68k instruction** (MOVEM counted as 5 registers).
+PLA and sequencer flows average **1.39 uops per 68k instruction** (MOVEM counted as 5 registers).
 
 | Uops | % of PLA instructions |
 |---|---|
-| 1 | 76.82 |
-| 2 | 11.87 |
-| 3 | 8.79 |
-| 4 | 0.17 |
-| 5 | 0.07 |
+| 1 | 76.86 |
+| 2 | 14.13 |
+| 3 | 6.66 |
+| 4 | 0.05 |
+| 5 | 0.03 |
 | 6+ | 2.27 |
 
 ## Top forms
@@ -43,7 +43,7 @@ PLA and sequencer flows average **1.42 uops per 68k instruction** (MOVEM counted
 | `ASL.L Dn,Dn` | 1.48 | pla | 1 | `asl.32 d0, d0, d6` |
 | `BTST #imm,Dn` | 1.46 | pla | 1 | `btsti.32 d0, {imm.W@2}` |
 | `ANDI.L #imm,Dn` | 1.46 | pla | 1 | `andi.32 d1, d1, {imm.L@2}` |
-| `MOVE.B (d8,An,Xn),Dn` | 1.45 | pla | 3 | `sext16 x30, {xn@2}`<br>`sh2add x30, a0, x30`<br>`ld.8.f.gd d1, {d8@2}(x30)` |
+| `MOVE.B (d8,An,Xn),Dn` | 1.45 | pla | 2 | `sh2add.w x30, a0, {xn@2}`<br>`ld.8.f.gd d1, {d8@2}(x30)` |
 | `LINK.W An,#imm` | 1.41 | pla | 3 | `st.32.pre.gd a6, -4(a7)`<br>`add a6, a7, x0`<br>`addi a7, a7, {imm.W@2}` |
 | `UNLK An` | 1.41 | pla | 2 | `addi a7, a6, 4`<br>`ld.32.gd a6, -4(a7)` |
 | `BHI.S` | 1.41 | pla | 1 | `gbcc.hi -78` |

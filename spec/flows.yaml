@@ -44,12 +44,12 @@ ea_modes:
   "(An)+":      {base: "a{r}", disp: "0", post: ["addi a{r}, a{r}, {inc}"]}
   "-(An)":      {pre: ["addi a{r}, a{r}, -{inc}"], base: "a{r}", disp: "0"}
   "(d16,An)":   {base: "a{r}", disp: "{d16}"}
-  "(d8,An,Xn)": {pre: ["sext16 {at}, d1", "sh2add {at}, a{r}, {at}"], base: "{at}", disp: "{d8}",
-                 note: "representative brief index: Xn.W*4; an Xn.L index drops the sext16"}
+  "(d8,An,Xn)": {pre: ["sh2add.w {at}, a{r}, d1"], base: "{at}", disp: "{d8}",
+                 note: "representative brief index: Xn.W*4; an Xn.L index is sh2add"}
   "abs.W":      {base: "x0", disp: "{abs}"}
   "abs.L":      {base: "x0", disp: "{abs}"}
   "(d16,PC)":   {pre: ["gpcaddi {at}, {pcd}"], base: "{at}", disp: "0"}
-  "(d8,PC,Xn)": {pre: ["gpcaddi {at}, {pcd8}", "sext16 {s}, d1", "sh2add {at}, {at}, {s}"], base: "{at}", disp: "0"}
+  "(d8,PC,Xn)": {pre: ["gpcaddi {at}, {pcd8}", "sh2add.w {at}, {at}, d1"], base: "{at}", disp: "0"}
   "#imm":       {imm: true}
   "#q":         {imm: true}
 
@@ -130,13 +130,13 @@ ops:
     src: read
     dst: rmw
     an32: ["add {D}, {D}, {S}"]
-    an: ["sext16 {T}, {S}", "add {D}, {D}, {T}"]
+    an: ["add.w {D}, {D}, {S}"]
     imm_an: ["addi {D}, {D}, {imm}"]
   SUBA:
     src: read
     dst: rmw
     an32: ["sub {D}, {D}, {S}"]
-    an: ["sext16 {T}, {S}", "sub {D}, {D}, {T}"]
+    an: ["sub.w {D}, {D}, {S}"]
     imm_an: ["addi {D}, {D}, -{imm}"]
   CMPA:
     src: read
@@ -151,8 +151,8 @@ ops:
   PEA:
     src: addr
     any: ["st.32.pre.gd {EA}, -4(a7)"]
-  MULU: {src: read, dst: rmw, any: ["mulu.16 {D}, {D}, {S}"]}
-  MULS: {src: read, dst: rmw, any: ["muls.16 {D}, {D}, {S}"]}
+  MULU: {src: read, dst: rmw, any: ["mulu.16 {D}, {D}, {S}"], imm_any: ["mului.16 {D}, {D}, {imm}"]}
+  MULS: {src: read, dst: rmw, any: ["muls.16 {D}, {D}, {S}"], imm_any: ["mulsi.16 {D}, {D}, {imm}"]}
   # a zero divisor leaves Dn alone and traps (vector 5) after the instruction
   DIVU: {src: read, dst: rmw, any: ["divu.16 {D}, {S}"]}
   DIVS: {src: read, dst: rmw, any: ["divs.16 {D}, {S}"]}
@@ -389,18 +389,18 @@ sr:
 # extension word (offset 2; the operand's extension words follow at 4). The
 # front end picks the flow by extension bits 11:10 (signed, 64-bit result) and
 # substitutes {Dl} (bits 14:12) and {Dh} (bits 2:0). The 32-bit forms are one
-# guest multiply (V on overflow). The 64-bit forms compute both halves into
-# temps, then set N from the high half and Z from all 64 bits by testing
-# hi | (lo != 0) (V = C = 0, X kept). The low half goes straight to Dl (its
+# guest multiply (V on overflow), an immediate its operand. The 64-bit forms
+# compute both halves, then tstd copies the high one to Dh with the flags of
+# all 64 bits (N, Z; V = C = 0, X kept). The low half goes straight to Dl (its
 # last read) and Dh is written last, so Dh wins when they are the same
 # register, as in millicode.
 mull:
   u32: ["mulu.32 {Dl}, {Dl}, {S}"]
   s32: ["muls.32 {Dl}, {Dl}, {S}"]
-  u64: ["mulhu x31, {Dl}, {S}", "mul {Dl}, {Dl}, {S}", "sltu x27, x0, {Dl}", "or.32 x0, x31, x27",
-        "add {Dh}, x31, x0"]
-  s64: ["mulh x31, {Dl}, {S}", "mul {Dl}, {Dl}, {S}", "sltu x27, x0, {Dl}", "or.32 x0, x31, x27",
-        "add {Dh}, x31, x0"]
+  u32i: ["mului.32 {Dl}, {Dl}, {imm}"]
+  s32i: ["mulsi.32 {Dl}, {Dl}, {imm}"]
+  u64: ["mulhu x31, {Dl}, {S}", "mul {Dl}, {Dl}, {S}", "tstd.32 {Dh}, x31, {Dl}"]
+  s64: ["mulh x31, {Dl}, {S}", "mul {Dl}, {Dl}, {S}", "tstd.32 {Dh}, x31, {Dl}"]
 
 # DIVU.L / DIVS.L <ea>,Dq and <ea>,Dr:Dq with a 32-bit dividend (extension
 # bit 10 clear; the 64-bit dividend stays in millicode). The front end picks

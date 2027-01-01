@@ -243,7 +243,7 @@ produced them. Each spec entry's `title` names its page in the manual.
 
 # Reference (generated)
 
-Spec version **0.1-draft**. 841 concrete instruction variants.
+Spec version **0.1-draft**. 856 concrete instruction variants.
 
 ## Parameters
 
@@ -375,6 +375,11 @@ No flags, full 32-bit results, unless the row says otherwise. Operand names: `a`
 | `sh1add` | R | ALU fn=42 | rd, rs1, rs2 | `r = a + (b << 1);` | Scaled-index add (68k (d8,An,Xn*2)). |
 | `sh2add` | R | ALU fn=43 | rd, rs1, rs2 | `r = a + (b << 2);` |  |
 | `sh3add` | R | ALU fn=44 | rd, rs1, rs2 | `r = a + (b << 3);` |  |
+| `add.w` | R | ALU fn=45 | rd, rs1, rs2 | `r = a + (uint32_t)SX(b, 16);` | rs1 plus the sign-extended low word of rs2 (68k ADDA.W, (d8,An,Xn.W)). |
+| `sh1add.w` | R | ALU fn=46 | rd, rs1, rs2 | `r = a + ((uint32_t)SX(b, 16) << 1);` | Word-index add (68k (d8,An,Xn.W*2)). |
+| `sh2add.w` | R | ALU fn=47 | rd, rs1, rs2 | `r = a + ((uint32_t)SX(b, 16) << 2);` |  |
+| `sh3add.w` | R | ALU fn=48 | rd, rs1, rs2 | `r = a + ((uint32_t)SX(b, 16) << 3);` |  |
+| `sub.w` | R | ALU fn=49 | rd, rs1, rs2 | `r = a - (uint32_t)SX(b, 16);` | rs1 minus the sign-extended low word of rs2 (68k SUBA.W). |
 | `bfmask` | R | ALU fn=41 | rd, rs2 | `r = BF_MASK(b);` | Mask of the 68k bitfield described by rs2 (offset in bits 4:0 from the MSB, width in bits 9:5, 0 means 32), wrapping like a register bitfield. |
 | `sel.<cc>` | R | ALU fn=0x40+cc | rd, rs1, rs2 | `r = COND ? a : b;` | rd = cond ? rs1 : rs2, on the guest condition. cc: t f hi ls cc cs ne eq vc vs pl mi ge lt gt le. (reads nzvc) |
 | `s.<cc>` | R | ALU fn=0x50+cc | rd | `r = COND ? 0xffffffffu : 0;` | rd = cond ? all ones : 0 (Scc building block; follow with mov.8 to merge). cc: t f hi ls cc cs ne eq vc vs pl mi ge lt gt le. (reads nzvc) |
@@ -510,8 +515,8 @@ Each family expands into sized forms (see *Sized operations* above). `<f>.8`/`<f
 | `abcd` | 20 | binary | 8 |  | X Z | N Z V C X | Packed BCD add with X. N and V are undefined on the 68040; the values here are placeholders to be matched to the reference model. |
 | `sbcd` | 21 | binary | 8 |  | X Z | N Z V C X | Packed BCD rs1 - rs2 - X. N and V undefined (placeholders). |
 | `nbcd` | 22 | unary | 8 |  | X Z | N Z V C X |  |
-| `mulu` | 23 | full | 16,32 |  | - | N Z V C | .16: 16x16->32 (MULU.W). .32: low 32 bits, V on overflow (MULU.L 32-bit result). High half: base mulhu. |
-| `muls` | 24 | full | 16,32 |  | - | N Z V C |  |
+| `mulu` | 23 | full | 16,32 | yes | - | N Z V C | .16: 16x16->32 (MULU.W). .32: low 32 bits, V on overflow (MULU.L 32-bit result). High half: base mulhu. |
+| `muls` | 24 | full | 16,32 | yes | - | N Z V C |  |
 | `divu` | 25 | tiedfull | 16,32 |  | N Z V | N Z V C | .16: 32/16 -> remainder:quotient (DIVU.W); on overflow rd, N and Z are unchanged, V is set and C cleared (as the 68040 does). .32: quotient only; remainder via base remu. Trap: zero divisor: rd, N, Z and V unchanged, C cleared, and the zero-divide trap (vector 5) taken once the instruction retires |
 | `divs` | 26 | tiedfull | 16,32 |  | N Z V | N Z V C | Trap: zero divisor: as divu |
 | `ext` | 27 | unary | 16,32 |  | - | N Z V C | .16: EXT.W (byte to word, merged). .32: EXT.L (word to long). |
@@ -520,6 +525,7 @@ Each family expands into sized forms (see *Sized operations* above). `<f>.8`/`<f
 | `bchg` | 30 | binary | 8,32 | yes | N V C | N Z V C |  |
 | `bclr` | 31 | binary | 8,32 | yes | N V C | N Z V C |  |
 | `bset` | 32 | binary | 8,32 | yes | N V C | N Z V C |  |
+| `tstd` | 33 | full | 32 |  | - | N Z V C | Flags of the 64-bit value rs1:rs2 (rs1 the high half), which is copied to rd: the end of MULx.L's 64-bit form. |
 
 ### Guest-op semantics
 
@@ -808,6 +814,12 @@ unsigned k = b & (n - 1); Z = !((a >> k) & 1); r = (a & ~(1u << k)) & m; N = nin
 
 ```c
 unsigned k = b & (n - 1); Z = !((a >> k) & 1); r = (a | (1u << k)) & m; N = nin; V = vin; C = cin;
+```
+
+**`tstd`**
+
+```c
+r = a; N = MSB(a, 32); Z = ((a | b) == 0); V = 0; C = 0;
 ```
 
 ## Conditions

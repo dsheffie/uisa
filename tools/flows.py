@@ -442,7 +442,14 @@ class Expander:
         pre, S = ls
         b = {"{Dl}": "{dx@2}", "{Dh}": "{dh@2}", "{S}": S}
         m = self.f["mull"]
-        return [Flow("pla", self.peephole(pre + [self.subst(x, b) for x in m[k]])) for k in ("u32", "u64", "s32", "s64")]
+        imm = op & 0x3F == 0x3C
+        b["{imm}"] = "{imm.L@4}"
+        out = []
+        for k in ("u32", "u64", "s32", "s64"):
+            fold = imm and k + "i" in m
+            body = [self.subst(x, b) for x in m[k + "i" if fold else k]]
+            out.append(Flow("pla", self.peephole(body if fold else pre + body)))
+        return out
 
     def divl_variants(self, op):
         """DIVU.L/DIVS.L flows indexed by extension bits 11:10 (signed, 64-bit
@@ -600,7 +607,7 @@ class Expander:
     def load(size, dst, base, disp):
         return "%s.gd %s, %s(%s)" % ({"B": "ld.8u", "W": "ld.16u", "L": "ld.32"}[size], dst, disp, base)
 
-    PRODUCERS = re.compile(r"(ld\.\S+|gpcaddi|addi|add|sh[123]add|sext16|zext16) ")
+    PRODUCERS = re.compile(r"(ld\.\S+|gpcaddi|addi|(?:add|sub|sh[123]add)(?:\.w)?|sext16|zext16) ")
 
     @classmethod
     def peephole(cls, uops):
@@ -678,7 +685,7 @@ class Expander:
         return out
 
     # uops that neither write nor read the flags, which a fold may cross
-    FLAGLESS = re.compile(r"(addi|add|sh[123]add|sext16|zext16|gpcaddi) ")
+    FLAGLESS = re.compile(r"(addi|(?:add|sub|sh[123]add)(?:\.w)?|sext16|zext16|gpcaddi) ")
 
     @classmethod
     def flag_load(cls, uops):

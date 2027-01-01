@@ -4,8 +4,8 @@ for the C++ functional model (model/shadow.cc).
 
 Each uop is {op, rd, rs1, rs2, ik, ioff, imm}. `op` is a uisa op id, or
 UISA_PSEUDO_IDX for a brief-format index computation (rd = rs1 + Xn*scale,
-from the extension word at ioff), which the expander writes as the pair
-`sext16 T, {xn@k}` + `shNadd D, B, T` with a representative Xn.W*4.
+from the extension word at ioff), which the expander writes as
+`shNadd.w D, B, {xn@k}` with a representative Xn.W*4.
 `ik` says how to form the immediate at run time from the instruction's
 extension words (IK_* below); bit 7 negates it, bit 6 adds the bitfield byte
 offset (bits 10:9 of the extension word at offset 2), and `imm` is added to
@@ -104,12 +104,11 @@ class Gen:
         out, uops = [], fl.uops
         k = 0
         while k < len(uops):
-            m = re.match(r"^sext16 (\S+), \{xn@(\d+)\}$", uops[k])
-            if m and k + 1 < len(uops) and re.match(r"^sh[123]add ", uops[k + 1]):
-                d, b, _ = [x.strip() for x in uops[k + 1].split(" ", 1)[1].split(",")]
-                out.append(("UISA_PSEUDO_IDX", {"rd": self.reg(d), "rs1": self.reg(b), "rs2": 0,
-                                                "ik": 0, "ioff": int(m.group(2)), "imm": 0}))
-                k += 2
+            m = re.match(r"^sh[123]add\.w (\S+), (\S+), \{xn@(\d+)\}$", uops[k])
+            if m:
+                out.append(("UISA_PSEUDO_IDX", {"rd": self.reg(m.group(1)), "rs1": self.reg(m.group(2)), "rs2": 0,
+                                                "ik": 0, "ioff": int(m.group(3)), "imm": 0}))
+                k += 1
                 continue
             out.append(self.uop(uops[k]))
             k += 1

@@ -300,6 +300,11 @@ base_ops:
   - {name: sh1add, title: "Shift Left 1 and Add", major: ALU, fn: 42, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = a + (b << 1);", desc: "Scaled-index add (68k (d8,An,Xn*2))."}
   - {name: sh2add, title: "Shift Left 2 and Add", major: ALU, fn: 43, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = a + (b << 2);"}
   - {name: sh3add, title: "Shift Left 3 and Add", major: ALU, fn: 44, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = a + (b << 3);"}
+  - {name: add.w, title: "Add Sign-Extended Word", major: ALU, fn: 45, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = a + (uint32_t)SX(b, 16);", desc: "rs1 plus the sign-extended low word of rs2 (68k ADDA.W, (d8,An,Xn.W))."}
+  - {name: sh1add.w, title: "Shift Sign-Extended Word Left 1 and Add", major: ALU, fn: 46, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = a + ((uint32_t)SX(b, 16) << 1);", desc: "Word-index add (68k (d8,An,Xn.W*2))."}
+  - {name: sh2add.w, title: "Shift Sign-Extended Word Left 2 and Add", major: ALU, fn: 47, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = a + ((uint32_t)SX(b, 16) << 2);"}
+  - {name: sh3add.w, title: "Shift Sign-Extended Word Left 3 and Add", major: ALU, fn: 48, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = a + ((uint32_t)SX(b, 16) << 3);"}
+  - {name: sub.w, title: "Subtract Sign-Extended Word", major: ALU, fn: 49, fmt: R, asm: [rd, rs1, rs2], unit: alu, sem: "r = a - (uint32_t)SX(b, 16);", desc: "rs1 minus the sign-extended low word of rs2 (68k SUBA.W)."}
   - {name: bfmask, title: "Bitfield Mask", major: ALU, fn: 41, fmt: R, asm: [rd, rs2], unit: alu, sem: "r = BF_MASK(b);", desc: "Mask of the 68k bitfield described by rs2 (offset in bits 4:0 from the MSB, width in bits 9:5, 0 means 32), wrapping like a register bitfield."}
 
   # --- guest-condition select / set (read NZVC) ---
@@ -885,6 +890,7 @@ guest_ops:
     fn: 23
     kind: full
     sizes: [16, 32]
+    imm: true
     writes: [N, Z, V, C]
     sem: |
       if (n == 16) { r = (a & 0xffff) * (b & 0xffff); V = 0; }
@@ -897,6 +903,7 @@ guest_ops:
     fn: 24
     kind: full
     sizes: [16, 32]
+    imm: true
     writes: [N, Z, V, C]
     sem: |
       if (n == 16) { r = (uint32_t)(SX(a, 16) * SX(b, 16)); V = 0; }
@@ -997,6 +1004,15 @@ guest_ops:
     reads: [N, V, C]
     writes: [N, Z, V, C]
     sem: "unsigned k = b & (n - 1); Z = !((a >> k) & 1); r = (a | (1u << k)) & m; N = nin; V = vin; C = cin;"
+
+  - name: tstd
+    title: "Guest Test Double"
+    fn: 33
+    kind: full
+    sizes: [32]
+    writes: [N, Z, V, C]
+    sem: "r = a; N = MSB(a, 32); Z = ((a | b) == 0); V = 0; C = 0;"
+    desc: "Flags of the 64-bit value rs1:rs2 (rs1 the high half), which is copied to rd: the end of MULx.L's 64-bit form."
 
 # ---------------------------------------------------------------------------
 # Control and status registers (S-format imm8). Writes serialize.
