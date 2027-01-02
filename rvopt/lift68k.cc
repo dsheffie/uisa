@@ -1312,10 +1312,15 @@ void lift68_t::go() {
           break;
         }
         case BSR: case JSR: {
-          const bool abs = i.k == BSR or i.s.m == ABS or i.s.m == PCREL;
-          const uint32_t t = i.k == BSR ? i.t : i.s.d;
+          bool abs = i.k == BSR or i.s.m == ABS or i.s.m == PCREL;
+          uint32_t t = i.k == BSR ? i.t : i.s.d;
+          ins_t *a = abs ? nullptr : address(i.s);
+          if(a and a->op == ADD and a->s[0]->op == CONST and a->s[1]->op == CONST) {	/* libgcc: lea off,%a0; jsr %pc@(here,%a0:l) */
+            abs = true;
+            t = a->s[0]->cval() + a->s[1]->cval();
+          }
           if(not(abs)) {
-            call(address(i.s), 0, false);
+            call(a, 0, false);
           }
           else if(p.funcs.count(t)) {
             call(nullptr, t, false);

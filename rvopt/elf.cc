@@ -53,6 +53,10 @@ void load_elf(const char *name, prog_t &p) {
       }
     }
   }
+  if(p.entry < p.text_lo or p.entry >= p.text_hi) {
+    fprintf(stderr, "%s: no code at its entry point\n", name);
+    exit(-1);
+  }
   if(p.data_hi == 0) {				/* no data: leave room for the code to grow, and for tables */
     p.data_lo = p.data_hi = (p.text_hi + 0x18000) & ~0xfffU;
   }
